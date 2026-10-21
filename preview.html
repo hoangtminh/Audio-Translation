@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mô phỏng Giao diện AI Audio Translator (Linux PipeWire)</title>
+  <style>
+    :root {
+      --bg-desktop: #0a0e14;
+      --bg-window: #161b22;
+      --bg-subtle: #0d1117;
+      --border-color: #30363d;
+      --border-highlight: #484f58;
+      --text-main: #f0f6fc;
+      --text-muted: #8b949e;
+      --accent-blue: #1f6feb;
+      --accent-blue-hover: #388bfd;
+      --accent-green: #238636;
+      --accent-green-hover: #2ea043;
+      --accent-red: #da3633;
+      --accent-red-hover: #f85149;
+      --accent-yellow: #d29922;
+      --neon-waveform: #00E676;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Ubuntu", Cantarell, sans-serif;
+    }
+
+    body {
+      background: radial-gradient(circle at 50% 20%, #172033 0%, var(--bg-desktop) 80%);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      color: var(--text-main);
+      padding: 20px;
+      user-select: none;
+    }
+
+    .app-window {
+      width: 400px;
+      height: 610px;
+      background-color: var(--bg-window);
+      border-radius: 12px;
+      border: 1px solid var(--border-color);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.05);
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .titlebar {
+      height: 38px;
+      background-color: var(--bg-subtle);
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+    }
+
+    .titlebar-text {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.3px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .window-controls {
+      display: flex;
+      gap: 8px;
+    }
+
+    .win-btn {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .win-btn.close { background-color: #ff5f56; }
+    .win-btn.min { background-color: #ffbd2e; }
+    .win-btn.max { background-color: #27c93f; }
+
+    .screen-container {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .screen {
+      display: none;
+      flex: 1;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 20px;
+      animation: fadeIn 0.22s ease-out;
+    }
+
+    .screen.active {
+      display: flex;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .home-hero {
+      text-align: center;
+      margin-top: 28px;
+    }
+
+    .hero-badge {
+      display: inline-block;
+      font-size: 10px;
+      padding: 3px 8px;
+      border-radius: 20px;
+      background: rgba(31, 111, 235, 0.2);
+      border: 1px solid var(--accent-blue);
+      color: #58a6ff;
+      margin-bottom: 12px;
+      text-transform: uppercase;
+      font-weight: 600;
+    }
+
+    .hero-icon {
+      font-size: 48px;
+      line-height: 1;
+      margin-bottom: 12px;
+      filter: drop-shadow(0 4px 10px rgba(88, 166, 255, 0.3));
+    }
+
+    .hero-title {
+      font-size: 20px;
+      font-weight: 700;
+      color: #ffffff;
+      margin-bottom: 8px;
+    }
+
+    .hero-subtitle {
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
+    .home-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    button {
+      border: 1px solid var(--border-color);
+      background-color: #21262d;
+      color: var(--text-main);
+      padding: 9px 14px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    button:hover {
+      background-color: #30363d;
+      border-color: var(--border-highlight);
+    }
+
+    button:active {
+      transform: scale(0.99);
+    }
+
+    button.btn-primary {
+      background-color: var(--accent-green);
+      border-color: #2ea043;
+      color: #ffffff;
+      font-weight: 600;
+    }
+    button.btn-primary:hover {
+      background-color: var(--accent-green-hover);
+    }
+
+    button.btn-blue {
+      background-color: var(--accent-blue);
+      border-color: #388bfd;
+      color: #ffffff;
+      font-weight: 600;
+    }
+    button.btn-blue:hover {
+      background-color: var(--accent-blue-hover);
+    }
+
+    button.btn-danger {
+      background-color: var(--accent-red);
+      border-color: #f85149;
+      color: #ffffff;
+      font-weight: 600;
+    }
+    button.btn-danger:hover {
+      background-color: var(--accent-red-hover);
+    }
+
+    .setup-heading {
+      font-size: 14px;
+      font-weight: 700;
+      margin-bottom: 14px;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .form-group {
+      margin-bottom: 11px;
+    }
+
+    label {
+      display: block;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+
+    select {
+      width: 100%;
+      background-color: var(--bg-subtle);
+      border: 1px solid var(--border-color);
+      color: var(--text-main);
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    select:focus {
+      border-color: var(--accent-blue);
+    }
+
+    .form-row {
+      display: flex;
+      gap: 10px;
+      align-items: flex-end;
+    }
+
+    .form-row > div {
+      flex: 1;
+    }
+
+    .swap-btn {
+      width: 34px;
+      height: 32px;
+      padding: 0;
+      flex-shrink: 0;
+      margin-bottom: 1px;
+    }
+
+    .slider-container {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+
+    .slider-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+      font-weight: 600;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      height: 5px;
+      background: #30363d;
+      border-radius: 4px;
+      outline: none;
+      accent-color: var(--accent-blue);
+      cursor: pointer;
+    }
+
+    .top-status-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent-yellow);
+    }
+
+    .status-badge.streaming {
+      color: #3fb950;
+    }
+
+    .status-badge.muted {
+      color: var(--accent-red);
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background-color: currentColor;
+      box-shadow: 0 0 6px currentColor;
+    }
+
+    .reconfig-btn {
+      padding: 4px 8px;
+      font-size: 11px;
+    }
+
+    .wave-wrapper {
+      margin-bottom: 12px;
+    }
+
+    .wave-box {
+      height: 88px;
+      background-color: var(--bg-subtle);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .wave-badge {
+      position: absolute;
+      top: 6px;
+      right: 8px;
+      font-size: 9px;
+      color: var(--text-muted);
+      background: rgba(0, 0, 0, 0.5);
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .transcript-box {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .t-card {
+      background-color: var(--bg-subtle);
+      border: 1px solid var(--border-color);
+      border-radius: 7px;
+      padding: 9px 12px;
+      min-height: 54px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      position: relative;
+    }
+
+    .t-card.output {
+      border-color: #1f6feb;
+      background: rgba(31, 111, 235, 0.06);
+    }
+
+    .t-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 3px;
+    }
+
+    .t-label {
+      font-size: 9.5px;
+      font-weight: 700;
+      color: var(--text-muted);
+      letter-spacing: 0.3px;
+    }
+
+    .t-badge {
+      font-size: 9px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: #21262d;
+      color: #8b949e;
+    }
+
+    .t-card.output .t-badge {
+      background: rgba(31, 111, 235, 0.3);
+      color: #58a6ff;
+    }
+
+    .t-text {
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: #c9d1d9;
+    }
+
+    .t-card.output .t-text {
+      color: #79c0ff;
+      font-weight: 500;
+    }
+
+    .action-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    .action-row button {
+      flex: 1;
+      height: 38px;
+    }
+
+    .modal-backdrop {
+      display: none;
+      position: absolute;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0, 0, 0, 0.75);
+      backdrop-filter: blur(3px);
+      justify-content: center;
+      align-items: center;
+      padding: 18px;
+      z-index: 100;
+    }
+
+    .modal-dialog {
+      background-color: var(--bg-window);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      width: 100%;
+      max-width: 340px;
+      padding: 18px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+      animation: modalPop 0.18s ease-out;
+    }
+
+    @keyframes modalPop {
+      from { transform: scale(0.95); opacity: 0; }
+      to { transform: scale(1); opacity: 1; }
+    }
+
+    .modal-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #ffffff;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .modal-content {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      line-height: 1.55;
+      margin-bottom: 16px;
+    }
+
+    .modal-content b {
+      color: var(--text-main);
+    }
+
+    .modal-footer {
+      display: flex;
+      justify-content: flex-end;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="app-window">
+    <div class="titlebar">
+      <div class="titlebar-text">
+        <span>🎙️</span>
+        <span>PipeWire Audio Translator</span>
+      </div>
+      <div class="window-controls">
+        <span class="win-btn min"></span>
+        <span class="win-btn max"></span>
+        <span class="win-btn close"></span>
+      </div>
+    </div>
+
+    <div class="screen-container">
+
+      <div id="screen-home" class="screen active">
+        <div class="home-hero">
+          <div class="hero-badge">Linux PipeWire Audio Engine</div>
+          <div class="hero-icon">🌐</div>
+          <h1 class="hero-title">AI Audio Translator</h1>
+          <p class="hero-subtitle">
+            Dịch giọng nói theo thời gian thực<br>
+            Truyền trực tiếp qua Microphone ảo (M1 - M8)
+          </p>
+        </div>
+
+        <div class="home-actions">
+          <button class="btn-primary" onclick="showScreen('screen-setup')">
+            🚀 Bắt đầu cấu hình
+          </button>
+          <button onclick="openModal('guide')">
+            📖 Hướng dẫn sử dụng
+          </button>
+          <button onclick="openModal('about')">
+            ℹ️ Giới thiệu đề tài (About)
+          </button>
+        </div>
+      </div>
+
+      <div id="screen-setup" class="screen">
+        <div>
+          <div class="setup-heading">
+            <span>⚙️</span>
+            <span>Cấu hình thiết bị & Tham số</span>
+          </div>
+
+          <div class="form-group">
+            <label>Thiết bị thu (Microphone thật - M2):</label>
+            <select id="sel-mic">
+              <option value="alsa_input">Default System Microphone (ALSA)</option>
+              <option value="usb_headset">USB Headset Microphone (M2 Input)</option>
+              <option value="builtin_mic">Internal Array Microphone</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label>Đích phát (PipeWire Virtual Source - M8):</label>
+            <select id="sel-sink">
+              <option value="pw_virtual">PipeWire Virtual Mic (Chat Input)</option>
+              <option value="pa_null">PulseAudio Null-Sink Loopback</option>
+              <option value="cable_stream">Virtual Stream Cable (M8)</option>
+            </select>
+          </div>
+
+          <div class="form-row form-group">
+            <div>
+              <label>Nói (Nguồn):</label>
+              <select id="sel-src-lang" onchange="syncVoices()">
+                <option value="vi">Tiếng Việt (vi)</option>
+                <option value="en">English (en)</option>
+                <option value="ja">日本語 (ja)</option>
+                <option value="zh">中文 (zh)</option>
+              </select>
+            </div>
+            <button class="swap-btn" title="Đảo chiều ngôn ngữ" onclick="swapLanguages()">⇄</button>
+            <div>
+              <label>Dịch (Đích):</label>
+              <select id="sel-tgt-lang" onchange="syncVoices()">
+                <option value="en">English (en)</option>
+                <option value="vi">Tiếng Việt (vi)</option>
+                <option value="ja">日本語 (ja)</option>
+                <option value="zh">中文 (zh)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Giọng đọc TTS (Edge-TTS - M6):</label>
+            <select id="sel-voice">
+              <option value="en_female">Neural - Nữ tự nhiên (Jenny Multilingual)</option>
+              <option value="en_male">Neural - Nam trầm ấm (Guy Neural)</option>
+              <option value="fast_edge">Local Model - Fast Latency (Edge CTranslate2)</option>
+            </select>
+          </div>
+
+          <div class="form-group slider-container">
+            <div class="slider-header">
+              <span>ÂM LƯỢNG PHÁT VÀO MIC ẢO</span>
+              <span id="vol-display" style="color: #58a6ff;">80%</span>
+            </div>
+            <input type="range" min="0" max="100" value="80" id="slider-vol" oninput="updateVolume(this.value)">
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button onclick="showScreen('screen-home')">⬅ Quay lại</button>
+          <button class="btn-blue" onclick="showScreen('screen-trans')">Vào dịch ➜</button>
+        </div>
+      </div>
+
+      <div id="screen-trans" class="screen">
+        <div>
+          <div class="top-status-bar">
+            <div id="status-tag" class="status-badge">
+              <span class="status-dot"></span>
+              <span id="status-text">Sẵn sàng thu</span>
+            </div>
+            <button class="reconfig-btn" onclick="requestSetup()">⚙ Cài đặt</button>
+          </div>
+
+          <div class="wave-wrapper">
+            <label>Tín hiệu âm thanh thu được (VAD / Waveform):</label>
+            <div class="wave-box">
+              <span id="vad-indicator" class="wave-badge">VAD: STANDBY</span>
+              <canvas id="waveCanvas" width="360" height="88"></canvas>
+            </div>
+          </div>
+
+          <div class="transcript-box">
+            <div class="t-card">
+              <div class="t-header">
+                <span class="t-label">VĂN BẢN GỐC (ASR - faster-whisper)</span>
+                <span class="t-badge" id="src-badge">VI</span>
+              </div>
+              <div class="t-text" id="txt-asr">Chưa có tín hiệu âm thanh...</div>
+            </div>
+
+            <div class="t-card output">
+              <div class="t-header">
+                <span class="t-label">BẢN DỊCH PHÁT SANG MIC ẢO (TTS)</span>
+                <span class="t-badge" id="tgt-badge">EN</span>
+              </div>
+              <div class="t-text" id="txt-tgt">Chưa có tín hiệu...</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="action-row">
+          <button id="btn-toggle" class="btn-primary" onclick="toggleStream()">
+            ▶ Bắt đầu thu & Dịch
+          </button>
+          <button id="btn-mute" onclick="toggleMute()">
+            🔇 Tắt Mic
+          </button>
+        </div>
+      </div>
+
+    </div>
+
+    <div id="custom-modal" class="modal-backdrop">
+      <div class="modal-dialog">
+        <div id="modal-title" class="modal-title">Thông tin</div>
+        <div id="modal-content" class="modal-content">Nội dung...</div>
+        <div class="modal-footer">
+          <button class="btn-blue" onclick="closeModal()">Đã hiểu</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      isStreaming: false,
+      isMuted: false,
+      volume: 80,
+      srcLang: 'vi',
+      tgtLang: 'en',
+      sentenceIdx: 0,
+      simTimer: null
+    };
+
+    const dialogCorpus = {
+      "vi-en": [
+        { src: "Chào bạn, hôm nay buổi họp của chúng ta thế nào?", tgt: "Hello, how is our meeting going today?" },
+        { src: "Tôi đang nói thử nghiệm qua microphone ảo PipeWire.", tgt: "I am speaking as a test through the PipeWire virtual microphone." },
+        { src: "Hệ thống AI trên Edge xử lý với độ trễ tối ưu.", tgt: "The Edge AI system is processing with optimal latency." }
+      ],
+      "en-vi": [
+        { src: "Welcome everyone to our AI architecture project review.", tgt: "Chào mừng mọi người đến với buổi đánh giá đồ án kiến trúc AI." },
+        { src: "The virtual audio sink routes speech directly into Discord.", tgt: "Cổng phát âm thanh ảo truyền giọng nói trực tiếp vào Discord." },
+        { src: "Faster-Whisper converts incoming PCM chunks rapidly.", tgt: "Faster-Whisper chuyển đổi các đoạn âm thanh PCM đầu vào rất nhanh." }
+      ],
+      "vi-ja": [
+        { src: "Xin chào bạn, rất vui được gặp bạn hôm nay.", tgt: "こんにちは、今日はお会いできて嬉しいです。" },
+        { src: "Tôi đang nói qua bộ dịch âm thanh thời gian thực.", tgt: "私はリアルタイム音声翻訳ツールを通して話しています。" }
+      ],
+      "default": [
+        { src: "Xin chào, tín hiệu âm thanh thử nghiệm đang hoạt động.", tgt: "Hello, the experimental audio signal is currently active." },
+        { src: "Hệ thống chuyển đổi dữ liệu giọng nói sang Mic ảo thành công.", tgt: "The system successfully converted speech data into the virtual mic." }
+      ]
+    };
+
+    function showScreen(screenId) {
+      document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+      const target = document.getElementById(screenId);
+      if (target) target.classList.add('active');
+
+      if (screenId === 'screen-trans') {
+        updateBadges();
+      }
+    }
+
+    function requestSetup() {
+      if (state.isStreaming) {
+        toggleStream();
+      }
+      showScreen('screen-setup');
+    }
+
+    const canvas = document.getElementById('waveCanvas');
+    const ctx = canvas.getContext('2d');
+    let phase = 0;
+    let waveAmp = 2.0;
+
+    function renderWaveform() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const width = canvas.width;
+      const midY = canvas.height / 2;
+
+      // Tính biên độ phụ thuộc vào trạng thái
+      if (state.isStreaming && !state.isMuted) {
+        waveAmp = 18 + Math.random() * 16;
+        phase += 0.12;
+      } else {
+        waveAmp = 2.0;
+        phase += 0.02;
+      }
+
+      ctx.beginPath();
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = (state.isStreaming && !state.isMuted) ? '#00E676' : '#484F58';
+
+      for (let x = 0; x < width; x += 3) {
+        const y = midY + Math.sin(x * 0.045 + phase) * waveAmp * Math.sin(x * 0.018 + phase * 0.4);
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      requestAnimationFrame(renderWaveform);
+    }
+    renderWaveform();
+
+    function toggleStream() {
+      state.isStreaming = !state.isStreaming;
+      const btn = document.getElementById('btn-toggle');
+      const statusTag = document.getElementById('status-tag');
+      const statusText = document.getElementById('status-text');
+      const vadTag = document.getElementById('vad-indicator');
+
+      if (state.isStreaming) {
+        btn.innerText = '⏹ Dừng dịch';
+        btn.className = 'btn-danger';
+        statusTag.className = 'status-badge streaming';
+        statusText.innerText = 'Đang phát tới Mic ảo';
+        vadTag.innerText = 'VAD: SPEECH DETECTED';
+        vadTag.style.color = '#00E676';
+
+        // Khởi động chu kỳ giả lập phiên dịch câu thoại
+        triggerSimulationStep();
+        state.simTimer = setInterval(triggerSimulationStep, 3600);
+      } else {
+        btn.innerText = '▶ Bắt đầu thu & Dịch';
+        btn.className = 'btn-primary';
+        statusTag.className = 'status-badge';
+        statusText.innerText = 'Tạm dừng';
+        vadTag.innerText = 'VAD: STANDBY';
+        vadTag.style.color = 'var(--text-muted)';
+
+        if (state.simTimer) {
+          clearInterval(state.simTimer);
+          state.simTimer = null;
+        }
+      }
+    }
+
+    function toggleMute() {
+      state.isMuted = !state.isMuted;
+      const btn = document.getElementById('btn-mute');
+      const vadTag = document.getElementById('vad-indicator');
+
+      if (state.isMuted) {
+        btn.innerText = '🔊 Bật lại Mic';
+        btn.style.backgroundColor = '#6e7681';
+        vadTag.innerText = 'VAD: MUTED';
+        vadTag.style.color = 'var(--accent-red)';
+      } else {
+        btn.innerText = '🔇 Tắt Mic';
+        btn.style.backgroundColor = '';
+        if (state.isStreaming) {
+          vadTag.innerText = 'VAD: SPEECH DETECTED';
+          vadTag.style.color = '#00E676';
+        } else {
+          vadTag.innerText = 'VAD: STANDBY';
+          vadTag.style.color = 'var(--text-muted)';
+        }
+      }
+    }
+
+    function triggerSimulationStep() {
+      if (state.isMuted || !state.isStreaming) return;
+
+      const key = `${state.srcLang}-${state.tgtLang}`;
+      const pairs = dialogCorpus[key] || dialogCorpus["default"];
+      const item = pairs[state.sentenceIdx % pairs.length];
+
+      document.getElementById('txt-asr').innerText = `"${item.src}"`;
+      document.getElementById('txt-tgt').innerText = `"${item.tgt}"`;
+
+      state.sentenceIdx++;
+    }
+
+    function updateVolume(val) {
+      state.volume = val;
+      document.getElementById('vol-display').innerText = `${val}%`;
+    }
+
+    function swapLanguages() {
+      const srcSelect = document.getElementById('sel-src-lang');
+      const tgtSelect = document.getElementById('sel-tgt-lang');
+
+      const temp = srcSelect.value;
+      srcSelect.value = tgtSelect.value;
+      tgtSelect.value = temp;
+
+      state.srcLang = srcSelect.value;
+      state.tgtLang = tgtSelect.value;
+      syncVoices();
+      updateBadges();
+    }
+
+    function syncVoices() {
+      state.srcLang = document.getElementById('sel-src-lang').value;
+      state.tgtLang = document.getElementById('sel-tgt-lang').value;
+
+      const voiceSelect = document.getElementById('sel-voice');
+      voiceSelect.innerHTML = '';
+
+      if (state.tgtLang === 'en') {
+        voiceSelect.innerHTML = `
+          <option>Neural - Nữ tự nhiên (Jenny Multilingual)</option>
+          <option>Neural - Nam trầm ấm (Guy Neural)</option>
+        `;
+      } else if (state.tgtLang === 'vi') {
+        voiceSelect.innerHTML = `
+          <option>Neural - Nữ truyền cảm (HoaiMy Neural)</option>
+          <option>Neural - Nam ấm áp (NamMinh Neural)</option>
+        `;
+      } else {
+        voiceSelect.innerHTML = `
+          <option>Neural Voice - Target Locale Default</option>
+          <option>Edge Local High-Speed Synthesis</option>
+        `;
+      }
+      updateBadges();
+    }
+
+    function updateBadges() {
+      const src = document.getElementById('sel-src-lang').value.toUpperCase();
+      const tgt = document.getElementById('sel-tgt-lang').value.toUpperCase();
+      document.getElementById('src-badge').innerText = src;
+      document.getElementById('tgt-badge').innerText = tgt;
+    }
+
+    function openModal(type) {
+      const modal = document.getElementById('custom-modal');
+      const title = document.getElementById('modal-title');
+      const content = document.getElementById('modal-content');
+
+      if (type === 'guide') {
+        title.innerHTML = '<span>📖</span> Hướng dẫn sử dụng';
+        content.innerHTML = `
+          <b>Quy trình sử dụng công cụ dịch:</b><br><br>
+          <b>Bước 1:</b> Tại màn hình <i>Cài đặt</i>, chọn Microphone thật thu âm (M2) và cổng Microphone ảo PipeWire (M8).<br><br>
+          <b>Bước 2:</b> Mở ứng dụng hội thoại (Discord, Google Meet, Teams), vào Audio Settings chọn Micro đầu vào là thiết bị ảo vừa chọn.<br><br>
+          <b>Bước 3:</b> Nhấn <i>Bắt đầu thu & Dịch</i>. Khi bạn nói tiếng nguồn, âm thanh đã dịch sẽ truyền thẳng vào cuộc họp.
+        `;
+      } else if (type === 'about') {
+        title.innerHTML = '<span>ℹ️</span> Giới thiệu đề tài';
+        content.innerHTML = `
+          <b>Đồ án: Công cụ Dịch Audio (M1 - M8)</b><br>
+          Khoa Kỹ thuật Máy tính - ĐHBK Hà Nội.<br><br>
+          • <b>Kiến trúc 8 Module:</b> M1 (GUI), M2 (Thu âm), M3 (VAD), M4 (faster-whisper), M5 (Dịch), M6 (Edge-TTS), M7 (Resample), M8 (PipeWire Virtual Sink).<br>
+          • <b>Định hướng:</b> Mô hình Edge-Cloud với độ trễ thấp và chuyển tiếp âm thanh hai chiều.
+        `;
+      }
+      modal.style.display = 'flex';
+    }
+
+    function closeModal() {
+      document.getElementById('custom-modal').style.display = 'none';
+    }
+  </script>
+</body>
+</html>

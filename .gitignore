@@ -1,0 +1,21 @@
+.venv
+
+__pycache__
+*.pyc
+
+# Environment variables & local secrets
+.env
+.env.*
+*.env
+.secrets.json
+settings.json
+.vscode
+.idea
+*.log
+*.swp
+*.swo
+
+
+/docs
+/test
+/md
