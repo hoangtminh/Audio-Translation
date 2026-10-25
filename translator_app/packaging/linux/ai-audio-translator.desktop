@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=AI Audio Translator
+Comment=Real-time Speech Translation to Virtual Microphone (PipeWire / Whisper)
+Exec=/opt/ai-audio-translator/ai-audio-translator
+Icon=/opt/ai-audio-translator/assets/icons/app_logo.png
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Development;Utility;
+Keywords=audio;translator;pipewire;whisper;tts;soict;hust;
+StartupWMClass=AI Audio Translator
+
