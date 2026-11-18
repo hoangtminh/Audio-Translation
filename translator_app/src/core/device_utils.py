@@ -20,6 +20,33 @@ def _clean_table_line(line: str) -> str:
     return line.replace("│", "").replace("├─", "").replace("└─", "").strip()
 
 
+def _is_blocked_loopback_source(name: str) -> bool:
+    """Loại bỏ nguồn monitor/ảo của đầu ra để tránh tự thu vòng lặp."""
+    lower = (name or "").strip().lower()
+    blocked_tokens = (
+        "virtual_translator",
+        "monitor of",
+        ".monitor",
+        "echo cancellation sink",
+        "echo-cancel-sink",
+    )
+    return any(tok in lower for tok in blocked_tokens)
+
+
+def _is_aec_source(name: str) -> bool:
+    """Nhận diện nguồn micro đã qua bộ khử vọng AEC của PipeWire."""
+    lower = (name or "").strip().lower()
+    return any(
+        tok in lower
+        for tok in (
+            "echo cancellation source",
+            "echo-cancel-source",
+            "mic_khu_vong_aec",
+            "mic khu vong aec",
+        )
+    )
+
+
 def query_pipewire_devices(
     device_type: str = "source",
     retries: int = 3,
@@ -97,17 +124,23 @@ def query_pipewire_devices(
                             is_default = bool(m.group(1))
                             dev_id = m.group(2).strip()
                             dev_name = m.group(3).strip()
+                            if is_source and _is_blocked_loopback_source(dev_name):
+                                continue
                             if dev_id not in seen_ids:
                                 seen_ids.add(dev_id)
+                                is_aec = _is_aec_source(dev_name) if is_source else False
                                 name_label = f"[{dev_id}] {dev_name}" + (" (Default)" if is_default else "")
                                 dev_dict = {
                                     "id": dev_id,
                                     "name": name_label,
                                     "channels": default_channels,
                                     "sample_rate": default_rate,
-                                    "is_default": is_default
+                                    "is_default": is_default,
+                                    "is_aec": is_aec,
                                 }
-                                if is_default:
+                                if is_aec:
+                                    devices.insert(0, dev_dict)
+                                elif is_default and not (devices and devices[0].get("is_aec")):
                                     devices.insert(0, dev_dict)
                                 else:
                                     devices.append(dev_dict)
@@ -121,36 +154,43 @@ def query_pipewire_devices(
                             raw_name = m.group(3).strip()
 
                             if is_source:
-                                # Với input, bỏ qua micro ảo của chính ứng dụng để tránh feedback loop
-                                if "Virtual_Translator" in raw_name:
+                                if _is_blocked_loopback_source(raw_name):
                                     continue
                                 if dev_id not in seen_ids:
                                     seen_ids.add(dev_id)
                                     dev_name = raw_name
-                                    try:
-                                        insp = subprocess.run(
-                                            ["wpctl", "inspect", dev_id],
-                                            capture_output=True,
-                                            text=True,
-                                            timeout=0.3
-                                        )
-                                        for l in insp.stdout.splitlines():
-                                            if "node.description" in l:
-                                                m_desc = re.search(r'node\.description\s*=\s*\"([^\"]+)\"', l)
-                                                if m_desc:
-                                                    dev_name = m_desc.group(1)
-                                                    break
-                                    except Exception:
-                                        pass
+                                    raw_lower = raw_name.lower()
+                                    if not any(tok in raw_lower for tok in ("echo", "aec", "virtual_translator")):
+                                        try:
+                                            insp = subprocess.run(
+                                                ["wpctl", "inspect", dev_id],
+                                                capture_output=True,
+                                                text=True,
+                                                timeout=0.3
+                                            )
+                                            for l in insp.stdout.splitlines():
+                                                if "node.description" in l:
+                                                    m_desc = re.search(r'node\.description\s*=\s*\"([^\"]+)\"', l)
+                                                    if m_desc:
+                                                        dev_name = m_desc.group(1)
+                                                        break
+                                        except Exception:
+                                            pass
+                                    if _is_blocked_loopback_source(dev_name):
+                                        continue
+                                    is_aec = _is_aec_source(dev_name) or _is_aec_source(raw_name)
                                     name_label = f"[{dev_id}] {dev_name}" + (" (Default)" if is_default else "")
                                     dev_dict = {
                                         "id": dev_id,
                                         "name": name_label,
                                         "channels": 1,
                                         "sample_rate": 16000,
-                                        "is_default": is_default
+                                        "is_default": is_default,
+                                        "is_aec": is_aec,
                                     }
-                                    if is_default:
+                                    if is_aec:
+                                        devices.insert(0, dev_dict)
+                                    elif is_default and not (devices and devices[0].get("is_aec")):
                                         devices.insert(0, dev_dict)
                                     else:
                                         devices.append(dev_dict)

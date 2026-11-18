@@ -14,6 +14,7 @@ import re
 import numpy as np
 from typing import Callable, Optional, List, Dict
 from src.core.device_utils import query_pipewire_devices
+from src.m2_capture.echo_guard import FullDuplexEchoCanceller
 
 
 class AudioCapture:
@@ -22,14 +23,26 @@ class AudioCapture:
         sample_rate: int = 16000,
         frame_duration_ms: int = 30,
         channels: int = 1,
+        high_pass_filter: int = 80,
         on_volume_callback: Optional[Callable[[int, float], None]] = None
     ):
         self.sample_rate = sample_rate
         self.frame_duration_ms = frame_duration_ms
         self.channels = channels
+        self.high_pass_filter = high_pass_filter
         self.chunk_size = int(self.sample_rate * (self.frame_duration_ms / 1000.0))
         self.bytes_per_chunk = self.chunk_size * 2 * self.channels  # 16-bit PCM = 2 bytes / sample
         self.on_volume = on_volume_callback
+
+        # Bộ điều phối nguồn thu WebRTC AEC3 cấp hệ điều hành kèm lọc thông cao 80Hz
+        self.echo_canceller = FullDuplexEchoCanceller(
+            sample_rate=self.sample_rate,
+            frame_size=self.chunk_size,
+            highpass_hz=self.high_pass_filter or 80,
+            enabled=True,
+        )
+        self._sos = self.echo_canceller._sos
+        self._sos_zi = self.echo_canceller._sos_zi
 
         self.frame_queue = queue.Queue(maxsize=1000)
         self.is_recording = False
@@ -57,10 +70,20 @@ class AudioCapture:
         self.is_recording = True
         self.current_device_id = device_id
 
-        # Xác định target microphone
+        # Khởi tạo lại bộ khử vọng & bộ lọc thông cao
+        if hasattr(self, "echo_canceller"):
+            self.echo_canceller.reset()
+            self._sos_zi = self.echo_canceller._sos_zi
+
+        # Xác định target microphone (tự động ưu tiên nguồn C++ WebRTC AEC3 nếu đang chọn mặc định)
+        effective_device = (
+            self.echo_canceller.resolve_input_device(device_id)
+            if hasattr(self, "echo_canceller")
+            else device_id
+        )
         target_id = None
-        if device_id:
-            cleaned = str(device_id).strip()
+        if effective_device:
+            cleaned = str(effective_device).strip()
             # Trích xuất số ID nếu chuỗi có dạng "[58] Built-in..."
             m = re.match(r"^\[?(\d+)\]?", cleaned)
             if m:
@@ -73,7 +96,8 @@ class AudioCapture:
             "--raw",
             "--rate", str(self.sample_rate),
             "--channels", str(self.channels),
-            "--format", "s16"
+            "--format", "s16",
+            "--latency", f"{max(10, int(self.frame_duration_ms))}ms",
         ]
         if target_id:
             cmd.extend(["--target", str(target_id)])
@@ -143,6 +167,11 @@ class AudioCapture:
                     if pcm.ndim > 1:
                         pcm = pcm[:, 0]
 
+                    # Áp dụng lọc DC Offset & thông cao 80Hz (khử vọng WebRTC AEC3 chạy ở PipeWire)
+                    if hasattr(self, "echo_canceller") and len(pcm) > 0:
+                        pcm = self.echo_canceller.process_input_frame(pcm)
+                        self._sos_zi = self.echo_canceller._sos_zi
+
                     rms = float(np.sqrt(np.mean(pcm ** 2)))
                     # Đo thang đo volume 0-100% dựa trên RMS thật
                     volume = int(min(rms * 250.0, 100.0))
@@ -167,20 +196,30 @@ class AudioCapture:
     def stop(self):
         """Dừng tiến trình thu âm và giải phóng tài nguyên."""
         self.is_recording = False
-        if self._record_process:
+        proc = self._record_process
+        self._record_process = None
+        if proc:
             try:
-                self._record_process.terminate()
-                self._record_process.wait(timeout=0.5)
+                proc.terminate()
+                proc.wait(timeout=0.5)
             except Exception:
                 try:
-                    self._record_process.kill()
+                    proc.kill()
+                    proc.wait(timeout=0.2)
                 except Exception:
                     pass
-            self._record_process = None
 
         if self._read_thread and self._read_thread.is_alive():
             self._read_thread.join(timeout=0.5)
             self._read_thread = None
+
+        if proc:
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
 
         while not self.frame_queue.empty():
             try:

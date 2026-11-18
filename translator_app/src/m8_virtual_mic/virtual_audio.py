@@ -7,6 +7,7 @@ Module M8: Kết nối Audio Output / Micro Ảo (Virtual Audio Endpoint - Real 
 
 import time
 import subprocess
+import threading
 import re
 import numpy as np
 from typing import List, Dict, Optional, Callable
@@ -14,6 +15,8 @@ from src.core.device_utils import query_pipewire_devices
 
 
 class VirtualAudioEndpoint:
+    _echo_cancel_checked: bool = False
+
     def __init__(
         self,
         sample_rate: int = 48000,
@@ -27,6 +30,8 @@ class VirtualAudioEndpoint:
         self.current_device_id = None
         self.is_playing = False
         self._pipewire_process = None
+        self._stream_proc = None
+        self._stream_lock = threading.Lock()
 
     @staticmethod
     def list_output_devices(retries: int = 3, delay: float = 0.15) -> List[Dict]:
@@ -103,15 +108,107 @@ class VirtualAudioEndpoint:
         except Exception:
             return False
 
-    def play_pcm(self, pcm_data: np.ndarray, duration_sec: float, device_id: Optional[str] = None):
+    def ensure_pipewire_echo_cancel(self) -> bool:
+        """
+        Kích hoạt bộ xử lý C++ WebRTC AEC3 / DSP của PipeWire
+        (~/.config/pipewire/pipewire.conf.d/echo-cancel.conf) với monitor.mode = true
+        và nạp lại dịch vụ pipewire nếu nguồn Echo Cancellation Source chưa xuất hiện.
+        """
+        import os
+
+        config_dir = os.path.expanduser("~/.config/pipewire/pipewire.conf.d")
+        conf_file = os.path.join(config_dir, "echo-cancel.conf")
+        if VirtualAudioEndpoint._echo_cancel_checked and os.path.exists(conf_file):
+            return True
+
+        aec_loaded = False
+        try:
+            res = subprocess.run(["wpctl", "status"], capture_output=True, text=True, timeout=1.0)
+            if res.returncode == 0 and (
+                "Echo Cancellation Source" in res.stdout or "Mic_Khu_Vong_AEC" in res.stdout
+            ):
+                aec_loaded = True
+                if os.path.exists(conf_file):
+                    VirtualAudioEndpoint._echo_cancel_checked = True
+                    return True
+        except Exception:
+            pass
+
+        aec_module = "/usr/lib/x86_64-linux-gnu/pipewire-0.3/libpipewire-module-echo-cancel.so"
+        if not os.path.exists(aec_module):
+            return False
+
+        try:
+            os.makedirs(config_dir, exist_ok=True)
+            desired_conf = '''context.modules = [
+  {
+    name = libpipewire-module-echo-cancel
+    flags = [ nofail ]
+    args = {
+      library.name = aec/libspa-aec-webrtc
+      monitor.mode = true
+      aec.args = {
+        webrtc.gain_control = false
+        webrtc.noise_suppression = true
+        webrtc.high_pass_filter = true
+        webrtc.transient_suppression = true
+      }
+      capture.props = {
+        node.name = "Echo Cancellation Capture"
+        node.passive = true
+      }
+      source.props = {
+        node.name = "Echo Cancellation Source"
+        node.description = "Mic_Khu_Vong_AEC"
+        media.class = "Audio/Source"
+      }
+    }
+  }
+]
+'''
+            current_conf = None
+            if os.path.exists(conf_file):
+                try:
+                    with open(conf_file, "r", encoding="utf-8") as f:
+                        current_conf = f.read()
+                except Exception:
+                    current_conf = None
+
+            config_changed = (current_conf != desired_conf)
+            if config_changed:
+                with open(conf_file, "w", encoding="utf-8") as f:
+                    f.write(desired_conf)
+
+            if not aec_loaded or config_changed:
+                subprocess.run(["systemctl", "--user", "restart", "pipewire"], check=False)
+                time.sleep(0.4)
+
+            VirtualAudioEndpoint._echo_cancel_checked = True
+            return True
+        except Exception:
+            return False
+
+    def play_pcm(
+        self,
+        pcm_data: np.ndarray,
+        duration_sec: float,
+        device_id: Optional[str] = None,
+        sample_rate: Optional[int] = None,
+        channels: Optional[int] = None
+    ) -> bool:
         """
         Phát âm thanh PCM thật ra endpoint PipeWire.
+        Hỗ trợ sample_rate và channels động để PipeWire tự resample chuẩn phòng thu.
+        Trả về True nếu phát thành công, False nếu có lỗi.
         """
         if len(pcm_data) == 0:
-            return
+            return False
 
         self.is_playing = True
         try:
+            target_sr = int(sample_rate or self.sample_rate)
+            target_channels = int(channels or (2 if pcm_data.ndim > 1 and pcm_data.shape[1] == 2 else self.channels))
+
             # Chuẩn hóa pcm_data sang int16 và chuẩn bị byte stream
             if pcm_data.dtype != np.int16:
                 # Kẹp dải [-1.0, 1.0]
@@ -120,10 +217,12 @@ class VirtualAudioEndpoint:
             else:
                 pcm16 = pcm_data
 
-            if self.channels == 2 and pcm16.ndim == 1:
+            if target_channels == 2 and pcm16.ndim == 1:
                 pcm_out = np.column_stack((pcm16, pcm16)).tobytes()
             elif pcm16.ndim > 1 and pcm16.shape[1] == 2:
                 pcm_out = pcm16.tobytes()
+            elif target_channels == 1 and pcm16.ndim > 1:
+                pcm_out = pcm16[:, 0].tobytes()
             else:
                 pcm_out = pcm16.tobytes()
 
@@ -139,8 +238,8 @@ class VirtualAudioEndpoint:
             cmd = [
                 "pw-play",
                 "--raw",
-                "--rate", str(self.sample_rate),
-                "--channels", str(self.channels),
+                "--rate", str(target_sr),
+                "--channels", str(target_channels),
                 "--format", "s16"
             ]
             if target_id:
@@ -154,9 +253,11 @@ class VirtualAudioEndpoint:
                 stderr=subprocess.DEVNULL
             )
             proc.communicate(input=pcm_out, timeout=max(duration_sec + 2.0, 3.0))
+            return proc.returncode == 0
         except Exception as e:
             if self.on_error:
                 self.on_error(f"Lỗi phát âm thanh PipeWire: {e}")
+            return False
         finally:
             self.is_playing = False
 
@@ -177,60 +278,65 @@ class VirtualAudioEndpoint:
             "--raw",
             "--rate", str(sample_rate),
             "--channels", str(channels),
-            "--format", "s16"
+            "--format", "s16",
+            "--latency", "40ms",
         ]
         if target_id:
             cmd.extend(["--target", str(target_id)])
         cmd.append("-")
 
-        try:
-            self._stream_proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                bufsize=0
-            )
-        except Exception as e:
-            if self.on_error:
-                self.on_error(f"Lỗi khởi động luồng phát trực tiếp: {e}")
-            self._stream_proc = None
+        with self._stream_lock:
+            try:
+                self._stream_proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    bufsize=0
+                )
+            except Exception as e:
+                if self.on_error:
+                    self.on_error(f"Lỗi khởi động luồng phát trực tiếp: {e}")
+                self._stream_proc = None
 
     def write_stream(self, pcm_data: np.ndarray, volume_pct: int = 100):
         """Ghi frame PCM realtime vào luồng phát sang Virtual Mic."""
-        if not hasattr(self, "_stream_proc") or not self._stream_proc or not self._stream_proc.stdin:
-            return
-        if self._stream_proc.poll() is not None:
-            return
+        with self._stream_lock:
+            proc = self._stream_proc
+            if not proc or not proc.stdin:
+                return
+            if proc.poll() is not None:
+                return
 
-        try:
-            # Điều chỉnh âm lượng và chuẩn hóa int16
-            scale = max(0.0, min(float(volume_pct) / 100.0, 1.5))
-            if pcm_data.dtype != np.int16:
-                scaled = np.clip(pcm_data * scale, -1.0, 1.0)
-                pcm16 = (scaled * 32767.0).astype(np.int16)
-            else:
-                pcm16 = pcm_data
+            try:
+                # Điều chỉnh âm lượng và chuẩn hóa int16
+                scale = max(0.0, min(float(volume_pct) / 100.0, 1.5))
+                if pcm_data.dtype != np.int16:
+                    scaled = np.clip(pcm_data * scale, -1.0, 1.0)
+                    pcm16 = (scaled * 32767.0).astype(np.int16)
+                else:
+                    pcm16 = pcm_data
 
-            self._stream_proc.stdin.write(pcm16.tobytes())
-            self._stream_proc.stdin.flush()
-        except Exception:
-            pass
+                proc.stdin.write(pcm16.tobytes())
+            except Exception:
+                pass
 
     def stop_stream(self):
         """Dừng luồng phát realtime."""
-        if hasattr(self, "_stream_proc") and self._stream_proc:
+        with self._stream_lock:
+            proc = getattr(self, "_stream_proc", None)
+            self._stream_proc = None
+        if proc:
             try:
-                if self._stream_proc.stdin:
-                    self._stream_proc.stdin.close()
-                self._stream_proc.terminate()
-                self._stream_proc.wait(timeout=0.3)
+                if proc.stdin:
+                    proc.stdin.close()
+                proc.terminate()
+                proc.wait(timeout=0.3)
             except Exception:
                 try:
-                    self._stream_proc.kill()
+                    proc.kill()
                 except Exception:
                     pass
-            self._stream_proc = None
 
     def close(self):
         self.is_playing = False
