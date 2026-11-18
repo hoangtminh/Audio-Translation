@@ -1,0 +1,218 @@
+"""
+Module M6: Unified TTS Manager (Coordinator & Fallback Router)
+AI Audio Translator (SOICT / HUST)
+"""
+
+import os
+import logging
+from typing import Generator, Optional
+import numpy as np
+
+from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig
+from .piper_engine import PiperTTSEngine
+from .sherpa_engine import SherpaTTSEngine
+from .kokoro_engine import KokoroONNXEngine
+from .edge_tts_engine import EdgeTTSEngine
+from .google_tts_engine import GoogleCloudTTSEngine
+from .elevenlabs_engine import ElevenLabsTTSEngine
+from .voice_manager import VoiceManager
+
+logger = logging.getLogger("UnifiedTTSManager")
+
+
+class UnifiedTTSManager:
+    """
+    Bộ quản lý và điều phối các Engine TTS đa tầng cho ứng dụng Desktop:
+    Ưu tiên 1 (Offline C++): Sherpa-ONNX OfflineTts
+    Ưu tiên 1 (Offline CPU): Piper TTS (ONNX)
+    Ưu tiên 2 (Offline Tự nhiên): Kokoro-82M (ONNX)
+    Dự phòng (Online Fallback): Edge-TTS Neural (WebSocket)
+    """
+
+    def __init__(self, models_dir: Optional[str] = None, catalog_path: Optional[str] = None):
+        if models_dir is None or catalog_path is None:
+            try:
+                from ..core.paths import get_tts_models_dir, get_tts_catalog_path
+                self.models_dir = str(models_dir or get_tts_models_dir())
+                self.catalog_path = str(catalog_path or get_tts_catalog_path())
+            except Exception:
+                try:
+                    from src.core.paths import get_tts_models_dir, get_tts_catalog_path
+                    self.models_dir = str(models_dir or get_tts_models_dir())
+                    self.catalog_path = str(catalog_path or get_tts_catalog_path())
+                except Exception:
+                    base_d = Path(__file__).resolve().parent.parent.parent
+                    self.models_dir = str(models_dir or (base_d / "assets" / "models" / "tts"))
+                    self.catalog_path = str(catalog_path or (base_d / "assets" / "tts_catalog.json"))
+        else:
+            self.models_dir = str(models_dir)
+            self.catalog_path = str(catalog_path)
+
+        self.voice_mgr = VoiceManager(self.catalog_path, self.models_dir)
+
+        # Khởi tạo các engine
+        self.piper_engine = PiperTTSEngine(self.models_dir)
+        self.sherpa_engine = SherpaTTSEngine(self.models_dir)
+        self.kokoro_engine = KokoroONNXEngine(
+            model_path=os.path.join(self.models_dir, "kokoro-v0_19.onnx"),
+            voices_dir=self.models_dir
+        )
+        self.edge_engine = EdgeTTSEngine()
+        self.google_engine = GoogleCloudTTSEngine()
+        self.elevenlabs_engine = ElevenLabsTTSEngine()
+        self.active_engine_name = "Auto"
+        self.last_error: Optional[str] = None
+
+    def _resolve_engine(self, config: TTSConfig) -> tuple[BaseTTSEngine, TTSConfig]:
+        """Quyết định engine thực thi dựa trên tính sẵn sàng của mô hình cục bộ hoặc yêu cầu chỉ định."""
+        v_id = (config.voice_id or "").strip()
+        v_lower = v_id.lower()
+
+        # 1. Tra cứu engine của giọng từ catalog hoặc quy luật đặt tên
+        voice_info = self.voice_mgr.get_voice_info(v_id)
+        detected_engine = voice_info.get("engine") if voice_info else None
+
+        if not detected_engine:
+            if "eleven" in v_lower or v_id in self.elevenlabs_engine.VOICE_ID_MAP:
+                detected_engine = "elevenlabs"
+            elif any(ind.lower() in v_lower for ind in ["neural2", "wavenet", "chirp", "studio", "polyglot"]):
+                detected_engine = "google_tts"
+            elif "vais" in v_lower or "csa" in v_lower or "lessac" in v_lower or "25hours" in v_lower:
+                detected_engine = "piper"
+            elif "kokoro" in v_lower:
+                detected_engine = "kokoro"
+            elif "neural" in v_lower or ("-" in v_id and len(v_id) > 6):
+                detected_engine = "edge_tts"
+
+        req_engine = getattr(config, "engine", "auto") or "auto"
+
+        # Quyết định engine mục tiêu:
+        # Nếu req_engine là 'auto', sử dụng detected_engine của giọng được chọn
+        target_engine_key = detected_engine if req_engine == "auto" else req_engine
+
+        # Nếu req_engine được chỉ định nhưng không tương thích với voice_id (ví dụ req_engine='piper' nhưng voice là 'vi-VN-NamMinhNeural'),
+        # thì ưu tiên detected_engine để tránh bị fallback về giọng mặc định sai.
+        if detected_engine and req_engine not in ("auto", detected_engine):
+            if req_engine == "piper" and not self.piper_engine.is_voice_available(v_id):
+                target_engine_key = detected_engine
+            elif req_engine in ("google_tts", "google") and not any(ind.lower() in v_lower for ind in ["neural2", "wavenet", "chirp", "studio", "polyglot"]):
+                target_engine_key = detected_engine
+            elif req_engine in ("elevenlabs", "eleven_labs") and not ("eleven" in v_lower or v_id in self.elevenlabs_engine.VOICE_ID_MAP):
+                target_engine_key = detected_engine
+            elif req_engine == "kokoro" and not self.kokoro_engine.is_voice_available(v_id):
+                target_engine_key = detected_engine
+
+        # Phân giải và kiểm tra tính sẵn sàng của engine đích
+        # 1. ElevenLabs
+        if target_engine_key in ("elevenlabs", "eleven_labs") or (detected_engine == "elevenlabs"):
+            if self.elevenlabs_engine.is_voice_available(v_id):
+                self.active_engine_name = "ElevenLabs"
+                return self.elevenlabs_engine, config
+            logger.warning(f"[M6 TTS] Chưa có ElevenLabs API Key cho '{v_id}'. Tự động fallback sang Edge-TTS.")
+
+        # 2. Google Cloud TTS
+        if target_engine_key in ("google_tts", "google") or (detected_engine == "google_tts"):
+            if self.google_engine.is_voice_available(v_id):
+                self.active_engine_name = "Google Cloud TTS"
+                return self.google_engine, config
+            logger.warning(f"[M6 TTS] Chưa có file xác thực Google Service Account cho '{v_id}'. Tự động fallback sang Edge-TTS.")
+
+        # 3. Sherpa-ONNX
+        if target_engine_key == "sherpa" or (detected_engine == "sherpa"):
+            if self.sherpa_engine.is_voice_available(v_id):
+                self.active_engine_name = "Sherpa-ONNX"
+                return self.sherpa_engine, config
+            logger.warning(f"[M6 TTS] Chưa có tệp model Sherpa cho '{v_id}'. Tự động fallback sang Edge-TTS.")
+
+        # 4. Piper TTS
+        if target_engine_key == "piper" or (detected_engine == "piper"):
+            if self.piper_engine.is_voice_available(v_id):
+                self.active_engine_name = "Piper TTS"
+                return self.piper_engine, config
+            logger.warning(f"[M6 TTS] Chưa có tệp model Piper cho '{v_id}'. Tự động fallback sang Edge-TTS.")
+
+        # 5. Kokoro-82M
+        if target_engine_key == "kokoro" or (detected_engine == "kokoro"):
+            if self.kokoro_engine.is_voice_available(v_id):
+                self.active_engine_name = "Kokoro-82M"
+                return self.kokoro_engine, config
+            logger.warning(f"[M6 TTS] Chưa có tệp model Kokoro cho '{v_id}'. Tự động fallback sang Edge-TTS.")
+
+        # 6. Edge-TTS (Cloud Neural)
+        if detected_engine == "edge_tts" or "Neural" in v_id or ("-" in v_id and len(v_id) > 6):
+            self.active_engine_name = "Edge-TTS"
+            return self.edge_engine, config
+
+        # 7. Fallback cuối cùng sang Edge-TTS chuẩn theo ngôn ngữ đích
+        fallback_voices = {
+            "vi": "vi-VN-HoaiMyNeural",
+            "en": "en-US-JennyNeural",
+            "ja": "ja-JP-NanamiNeural",
+            "zh": "zh-CN-XiaoxiaoNeural",
+            "ko": "ko-KR-SunHiNeural",
+            "fr": "fr-FR-DeniseNeural",
+            "de": "de-DE-KatjaNeural",
+            "es": "es-ES-ElviraNeural",
+            "ru": "ru-RU-SvetlanaNeural"
+        }
+        fallback_voice = fallback_voices.get(config.language, "en-US-JennyNeural")
+        fallback_cfg = TTSConfig(
+            voice_id=fallback_voice,
+            language=config.language,
+            engine="edge_tts",
+            speed=config.speed,
+            pitch=config.pitch,
+            volume=config.volume
+        )
+        self.active_engine_name = "Edge-TTS Fallback"
+        return self.edge_engine, fallback_cfg
+
+    def synthesize_stream(
+        self, text: str, config: TTSConfig
+    ) -> Generator[TTSAudioChunk, None, None]:
+        engine, actual_cfg = self._resolve_engine(config)
+        try:
+            yield from engine.synthesize_stream(text, actual_cfg)
+        except Exception as e:
+            logger.error(f"[M6 TTS] Lỗi engine {type(engine).__name__}: {e}. Fallback sang Edge-TTS...")
+            if engine != self.edge_engine:
+                self.active_engine_name = "Edge-TTS Fallback"
+                fallback_cfg = TTSConfig(
+                    voice_id="vi-VN-HoaiMyNeural" if config.language == "vi" else "en-US-JennyNeural",
+                    language=config.language,
+                    speed=config.speed
+                )
+                yield from self.edge_engine.synthesize_stream(text, fallback_cfg)
+            else:
+                raise e
+
+    def synthesize(self, text: str, config: TTSConfig) -> tuple[np.ndarray, int]:
+        self.last_error = None
+        engine, actual_cfg = self._resolve_engine(config)
+        try:
+            pcm, sr = engine.synthesize(text, actual_cfg)
+            if len(pcm) == 0:
+                self.last_error = f"{self.active_engine_name} trả về âm thanh rỗng"
+            return pcm, sr
+        except Exception as e:
+            self.last_error = str(e)
+            logger.error(f"[M6 TTS] Lỗi engine {type(engine).__name__}: {e}. Fallback sang Edge-TTS...")
+            if engine != self.edge_engine:
+                self.active_engine_name = "Edge-TTS Fallback"
+                fallback_cfg = TTSConfig(
+                    voice_id="vi-VN-HoaiMyNeural" if config.language == "vi" else "en-US-JennyNeural",
+                    language=config.language,
+                    speed=config.speed
+                )
+                try:
+                    pcm_fb, sr_fb = self.edge_engine.synthesize(text, fallback_cfg)
+                    if len(pcm_fb) > 0:
+                        self.last_error = None
+                    else:
+                        self.last_error = f"{str(e)} (Edge-TTS fallback trả về rỗng)"
+                    return pcm_fb, sr_fb
+                except Exception as e_fb:
+                    self.last_error = f"{str(e)} | Edge-TTS fallback: {e_fb}"
+                    return np.array([], dtype=np.float32), 24000
+            return np.array([], dtype=np.float32), 24000
+
