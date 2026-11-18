@@ -58,23 +58,29 @@ THEME_PALETTE = {
         "osc_active": "#22d3ee",
         "badge_bg": "#212836",
         "badge_fg": "#c9d1d9",
+        "scrollbar_bg": "#0b0f17",
+        "scrollbar_handle": "#2d3748",
+        "scrollbar_hover": "#475569",
     },
     "light": {
-        "window_bg": "#f3f5f9",
-        "menubar_bg": "#ffffff",
-        "menubar_fg": "#334155",
-        "border": "#dce2ec",
+        "window_bg": "#eef4fb",
+        "menubar_bg": "#f8fbff",
+        "menubar_fg": "#1e3a5f",
+        "border": "#cbd9ea",
         "card_bg": "#ffffff",
-        "card_inner_bg": "#f8fafc",
-        "text_primary": "#0f172a",
-        "text_secondary": "#64748b",
-        "accent": "#0284c7",
-        "osc_bg": "#f1f5f9",
-        "osc_grid": "#e2e8f0",
-        "osc_idle": "#94a3b8",
-        "osc_active": "#0284c7",
-        "badge_bg": "#e2e8f0",
-        "badge_fg": "#334155",
+        "card_inner_bg": "#f3f7fc",
+        "text_primary": "#1e3a5f",
+        "text_secondary": "#5b7493",
+        "accent": "#0369a1",
+        "osc_bg": "#f3f7fc",
+        "osc_grid": "#dbe7f3",
+        "osc_idle": "#94a8c0",
+        "osc_active": "#0369a1",
+        "badge_bg": "#dbeafe",
+        "badge_fg": "#1e40af",
+        "scrollbar_bg": "#eef3f9",
+        "scrollbar_handle": "#c2d2e4",
+        "scrollbar_hover": "#1e40af",
     }
 }
 
@@ -285,17 +291,17 @@ QSlider::handle:horizontal:hover {
 
 LIGHT_QSS = """
 QMainWindow {
-    background-color: #f6f8fa;
-    color: #1f2328;
+    background-color: #eef4fb;
+    color: #1e3a5f;
 }
 QWidget {
     font-family: "Roboto", sans-serif;
-    color: #1f2328;
+    color: #1e3a5f;
 }
 QMenuBar {
-    background-color: #ffffff;
-    color: #1f2328;
-    border-bottom: 1px solid #d0d7de;
+    background-color: #f8fbff;
+    color: #1e3a5f;
+    border-bottom: 1px solid #cbd9ea;
     font-size: 11px;
     padding: 2px 6px;
 }
@@ -305,13 +311,13 @@ QMenuBar::item {
     border-radius: 4px;
 }
 QMenuBar::item:selected {
-    background-color: #eaeef2;
-    color: #0969da;
+    background-color: #e6eff8;
+    color: #0369a1;
 }
 QMenu {
     background-color: #ffffff;
-    color: #1f2328;
-    border: 1px solid #d0d7de;
+    color: #1e3a5f;
+    border: 1px solid #cbd9ea;
     border-radius: 6px;
     padding: 4px;
 }
@@ -321,12 +327,12 @@ QMenu::item {
     font-size: 11px;
 }
 QMenu::item:selected {
-    background-color: #0969da;
+    background-color: #0369a1;
     color: #ffffff;
 }
 QMenu::separator {
     height: 1px;
-    background-color: #d0d7de;
+    background-color: #cbd9ea;
     margin: 4px 6px;
 }
 QScrollArea {
@@ -335,42 +341,47 @@ QScrollArea {
 }
 QScrollBar:vertical {
     border: none;
-    background: #f6f8fa;
-    width: 6px;
-    margin: 0px;
-    border-radius: 3px;
+    background: #eef3f9;
+    width: 8px;
+    margin: 2px 1px;
+    border-radius: 4px;
 }
 QScrollBar::handle:vertical {
-    background: #d0d7de;
-    min-height: 20px;
-    border-radius: 3px;
+    background: #c2d2e4;
+    min-height: 24px;
+    border-radius: 4px;
 }
 QScrollBar::handle:vertical:hover {
-    background: #afb8c1;
+    background: #1e40af;
 }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
+    background: none;
+    border: none;
+}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: none;
 }
 QFrame.card-panel {
     background-color: #ffffff;
-    border: 1px solid #d0d7de;
+    border: 1px solid #cbd9ea;
     border-radius: 8px;
 }
 QPushButton {
-    background-color: #f6f8fa;
-    border: 1px solid #d0d7de;
-    color: #1f2328;
+    background-color: #f8fbff;
+    border: 1px solid #cbd9ea;
+    color: #1e3a5f;
     border-radius: 6px;
     padding: 6px 10px;
     font-size: 12px;
     font-weight: 500;
 }
 QPushButton:hover {
-    background-color: #eaeef2;
-    border-color: #afb8c1;
+    background-color: #e6eff8;
+    border-color: #9db6d3;
 }
 QPushButton:pressed {
-    background-color: #e1e4e8;
+    background-color: #dbe7f3;
 }
 QPushButton#btn-primary {
     background-color: #1f883d;
@@ -382,13 +393,13 @@ QPushButton#btn-primary:hover {
     background-color: #1a7f37;
 }
 QPushButton#btn-blue {
-    background-color: #0969da;
-    border-color: #0550ae;
+    background-color: #0369a1;
+    border-color: #075985;
     color: #ffffff;
     font-weight: 600;
 }
 QPushButton#btn-blue:hover {
-    background-color: #0550ae;
+    background-color: #075985;
 }
 QPushButton#btn-danger {
     background-color: #cf222e;
@@ -402,68 +413,68 @@ QPushButton#btn-danger:hover {
 QPushButton#btn-sm {
     padding: 2px 7px;
     font-size: 11px;
-    background-color: #f6f8fa;
-    border: 1px solid #d0d7de;
+    background-color: #f8fbff;
+    border: 1px solid #cbd9ea;
 }
 QPushButton#btn-theme {
     background-color: #ffffff;
-    border: 1px solid #d0d7de;
-    color: #1f2328;
+    border: 1px solid #cbd9ea;
+    color: #1e3a5f;
     font-size: 11px;
     padding: 4px 8px;
     border-radius: 4px;
 }
 QComboBox {
-    background-color: #ffffff;
-    border: 1px solid #d0d7de;
+    background-color: #f8fbff;
+    border: 1px solid #cbd9ea;
     border-radius: 6px;
     padding: 5px 8px;
-    color: #1f2328;
+    color: #1e3a5f;
     font-size: 11.5px;
 }
 QComboBox:hover {
-    border-color: #afb8c1;
+    border-color: #9db6d3;
 }
 QComboBox:focus {
-    border-color: #0969da;
+    border-color: #0369a1;
 }
 QComboBox QAbstractItemView {
     background-color: #ffffff;
-    color: #1f2328;
-    selection-background-color: #0969da;
-    border: 1px solid #d0d7de;
+    color: #1e3a5f;
+    selection-background-color: #0369a1;
+    border: 1px solid #cbd9ea;
     padding: 4px;
 }
 QTextEdit {
     background-color: #ffffff;
-    border: 1px solid #d0d7de;
+    border: 1px solid #cbd9ea;
     border-radius: 6px;
-    color: #1f2328;
+    color: #1e3a5f;
     font-size: 12px;
     line-height: 1.4;
     padding: 6px 8px;
 }
 QTextEdit:focus {
-    border-color: #0969da;
+    border-color: #0369a1;
 }
 QSlider::groove:horizontal {
     height: 4px;
-    background: #d0d7de;
+    background: #cbd9ea;
     border-radius: 2px;
 }
 QSlider::sub-page:horizontal {
-    background: #0969da;
+    background: #0369a1;
     border-radius: 2px;
 }
 QSlider::handle:horizontal {
-    background: #0969da;
+    background: #0369a1;
     width: 14px;
     height: 14px;
     margin: -5px 0;
     border-radius: 7px;
 }
 QSlider::handle:horizontal:hover {
-    background: #0550ae;
+    background: #1e40af;
 }
 """
 
@@ -500,4 +511,277 @@ def get_main_window_qss(theme_name: str) -> str:
             color: {pal['accent']};
         }}
     """
+
+
+LANGUAGE_BADGE_MAP = {
+    "vi": "TIẾNG VIỆT",
+    "en": "TIẾNG ANH",
+    "zh": "TIẾNG TRUNG",
+    "ja": "TIẾNG NHẬT",
+    "ko": "TIẾNG HÀN",
+    "fr": "TIẾNG PHÁP",
+    "de": "TIẾNG ĐỨC",
+    "es": "TIẾNG TÂY BAN NHA",
+    "th": "TIẾNG THÁI",
+    "id": "TIẾNG INDO",
+    "ru": "TIẾNG NGA",
+}
+
+
+def get_language_badge_name(lang_code: str) -> str:
+    """Chuyển đổi mã ngôn ngữ sang nhãn hiển thị viết hoa ngắn gọn."""
+    code = (lang_code or "").strip().lower()
+    return LANGUAGE_BADGE_MAP.get(code, code.upper() or "--")
+
+
+def resolve_status_appearance(text: str, state_type: str, theme_name: str) -> dict:
+    """Chuẩn hóa text trạng thái, chi tiết lỗi (nếu có) và màu sắc theo theme."""
+    raw_text = text or ""
+    lower = raw_text.lower()
+    is_dark = theme_name.lower() == "dark"
+    pal = get_theme_palette(theme_name)
+
+    is_muted = (state_type == "muted")
+    is_err = state_type == "error" or (not is_muted and ("lỗi" in lower or "thất bại" in lower))
+    is_proc = (not is_err) and (state_type == "processing" or any(
+        k in lower for k in ("nhận diện", "đang dịch", "tổng hợp", "xử lý")
+    ))
+    is_stream = (not is_err) and (state_type == "streaming" or any(
+        k in lower for k in ("đang nói", "phát", "lắng nghe")
+    ))
+
+    display_status = raw_text
+    error_detail = ""
+    if is_err:
+        if ":" in raw_text:
+            head, detail = raw_text.split(":", 1)
+            display_status = head.strip() or raw_text
+            error_detail = detail.strip() or raw_text
+        else:
+            error_detail = raw_text
+
+    if is_err:
+        dot_color = "#ef4444"
+        text_color = "#f87171" if is_dark else "#dc2626"
+    elif is_muted:
+        dot_color = "#f59e0b"
+        text_color = "#fbbf24" if is_dark else "#d97706"
+    elif is_proc:
+        dot_color = "#22d3ee"
+        text_color = "#38bdf8" if is_dark else "#0284c7"
+    elif is_stream:
+        dot_color = "#10b981"
+        text_color = pal["text_primary"]
+    else:
+        dot_color = "#f59e0b"
+        text_color = pal["text_primary"]
+
+    return {
+        "display_status": display_status,
+        "error_detail": error_detail,
+        "dot_color": dot_color,
+        "text_color": text_color,
+        "is_error": is_err,
+    }
+
+
+def get_alert_badge_qss(level: str, theme_name: str) -> str:
+    """Trả về QSS cho nhãn cảnh báo xử lý chậm / lỗi."""
+    is_dark = theme_name.lower() == "dark"
+    if level == "error":
+        bg = "rgba(239, 68, 68, 0.16)" if is_dark else "rgba(220, 38, 38, 0.10)"
+        fg = "#fca5a5" if is_dark else "#b91c1c"
+        border = "rgba(239, 68, 68, 0.45)" if is_dark else "rgba(220, 38, 38, 0.35)"
+    else:
+        bg = "rgba(245, 158, 11, 0.16)" if is_dark else "rgba(217, 119, 6, 0.10)"
+        fg = "#fcd34d" if is_dark else "#b45309"
+        border = "rgba(245, 158, 11, 0.45)" if is_dark else "rgba(217, 119, 6, 0.35)"
+    return (
+        f"background-color: {bg}; color: {fg}; border: 1px solid {border}; "
+        f"border-radius: 6px; padding: 1px 8px; font-size: 11px; font-weight: bold;"
+    )
+
+
+def get_scrollbar_qss(theme_name: str) -> str:
+    """Trả về QSS thanh cuộn (trong Light mode dùng xám nhạt / xanh đậm, bỏ hoàn toàn nền đen)."""
+    pal = get_theme_palette(theme_name)
+    return f"""
+        QScrollBar:vertical {{
+            border: none;
+            background: {pal['scrollbar_bg']};
+            width: 8px;
+            margin: 2px 1px;
+            border-radius: 4px;
+        }}
+        QScrollBar::handle:vertical {{
+            background: {pal['scrollbar_handle']};
+            min-height: 24px;
+            border-radius: 4px;
+        }}
+        QScrollBar::handle:vertical:hover {{
+            background: {pal['scrollbar_hover']};
+        }}
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+            height: 0px;
+            background: none;
+            border: none;
+        }}
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+            background: none;
+        }}
+        QScrollBar:horizontal {{
+            border: none;
+            background: {pal['scrollbar_bg']};
+            height: 8px;
+            margin: 1px 2px;
+            border-radius: 4px;
+        }}
+        QScrollBar::handle:horizontal {{
+            background: {pal['scrollbar_handle']};
+            min-width: 24px;
+            border-radius: 4px;
+        }}
+        QScrollBar::handle:horizontal:hover {{
+            background: {pal['scrollbar_hover']};
+        }}
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+            width: 0px;
+            background: none;
+            border: none;
+        }}
+        QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+            background: none;
+        }}
+    """
+
+
+def apply_app_palette(app, theme_name: str):
+    """Đồng bộ QPalette toàn ứng dụng (gỡ bỏ màu chữ #000000 đen mặc định ở giao diện sáng)."""
+    if app is None:
+        return
+    try:
+        from PyQt6.QtGui import QPalette, QColor
+    except ImportError:
+        try:
+            from PySide6.QtGui import QPalette, QColor
+        except ImportError:
+            return
+
+    pal_dict = get_theme_palette(theme_name)
+    qpal = app.palette()
+    is_dark = theme_name.lower() == "dark"
+
+    primary_fg = QColor(pal_dict["text_primary"])
+    secondary_fg = QColor(pal_dict["text_secondary"])
+    win_bg = QColor(pal_dict["window_bg"])
+    card_bg = QColor(pal_dict["card_bg"])
+    accent_c = QColor(pal_dict["accent"])
+    border_c = QColor(pal_dict["border"])
+
+    for role, col in (
+        (QPalette.ColorRole.Window, win_bg),
+        (QPalette.ColorRole.WindowText, primary_fg),
+        (QPalette.ColorRole.Base, card_bg),
+        (QPalette.ColorRole.AlternateBase, QColor(pal_dict["card_inner_bg"])),
+        (QPalette.ColorRole.ToolTipBase, card_bg),
+        (QPalette.ColorRole.ToolTipText, primary_fg),
+        (QPalette.ColorRole.Text, primary_fg),
+        (QPalette.ColorRole.Button, card_bg),
+        (QPalette.ColorRole.ButtonText, primary_fg),
+        (QPalette.ColorRole.PlaceholderText, secondary_fg),
+        (QPalette.ColorRole.Highlight, accent_c),
+        (QPalette.ColorRole.HighlightedText, QColor("#0b0f17" if is_dark else "#ffffff")),
+        (QPalette.ColorRole.Mid, QColor(pal_dict["scrollbar_handle"])),
+        (QPalette.ColorRole.Dark, border_c),
+    ):
+        qpal.setColor(role, col)
+    app.setPalette(qpal)
+
+
+def apply_fluent_theme_overrides(root, theme_name: str, skip_widgets: tuple = ()):
+    """
+    Ghi đè các rule màu đen mặc định của QFluentWidgets trong Light mode thành
+    màu xanh đậm (#1e3a5f) / xám xanh nhạt (#5b7493), giữ tương thích ngược khi chuyển Dark/Light.
+    """
+    if root is None:
+        return
+    try:
+        from PyQt6.QtWidgets import QWidget
+        from PyQt6.QtGui import QColor
+        from qfluentwidgets import (
+            FluentLabelBase, CaptionLabel, ComboBox, PushButton, PrimaryPushButton,
+            CheckBox, SwitchButton, LineEdit, PasswordLineEdit, setCustomStyleSheet
+        )
+        from qfluentwidgets.components.navigation import NavigationWidget, NavigationPanel
+    except ImportError:
+        try:
+            from PySide6.QtWidgets import QWidget
+            from PySide6.QtGui import QColor
+            from qfluentwidgets import (
+                FluentLabelBase, CaptionLabel, ComboBox, PushButton, PrimaryPushButton,
+                CheckBox, SwitchButton, LineEdit, PasswordLineEdit, setCustomStyleSheet
+            )
+            from qfluentwidgets.components.navigation import NavigationWidget, NavigationPanel
+        except ImportError:
+            return
+
+    pal_light = THEME_PALETTE["light"]
+    pal_dark = THEME_PALETTE["dark"]
+    skip_set = set(skip_widgets)
+
+    # Trợ giúp chỉ bind custom stylesheet một lần để không cộng dồn filter
+    def _bind_once(widget, light_qss: str, dark_qss: str = ""):
+        if widget.property("_theme_override_bound"):
+            return
+        widget.setProperty("_theme_override_bound", True)
+        setCustomStyleSheet(widget, light_qss, dark_qss)
+
+    light_cb_qss = (
+        f"ComboBox, ModelComboBox {{ "
+        f"color: {pal_light['text_primary']}; background-color: {pal_light['menubar_bg']}; "
+        f"border: 1px solid {pal_light['border']}; border-bottom: 1px solid #9db6d3; border-radius: 6px; }} "
+        f"ComboBox:hover, ModelComboBox:hover {{ background-color: {pal_light['window_bg']}; border-color: #93b4d8; }}"
+    )
+    light_btn_qss = (
+        f"PushButton {{ color: {pal_light['text_primary']}; background-color: {pal_light['menubar_bg']}; "
+        f"border: 1px solid {pal_light['border']}; border-bottom: 1px solid #9db6d3; }} "
+        f"PushButton:hover {{ background-color: {pal_light['window_bg']}; }}"
+    )
+    light_toggle_qss = (
+        f"CheckBox {{ color: {pal_light['text_primary']}; }} "
+        f"SwitchButton {{ color: {pal_light['text_primary']}; }}"
+    )
+    light_edit_qss = (
+        f"LineEdit, PasswordLineEdit {{ color: {pal_light['text_primary']}; "
+        f"background-color: {pal_light['card_bg']}; border: 1px solid {pal_light['border']}; "
+        f"border-bottom: 1px solid #9db6d3; }}"
+    )
+    light_nav_qss = (
+        f"NavigationPanel {{ background-color: {pal_light['menubar_bg']}; "
+        f"border-right: 1px solid {pal_light['border']}; }}"
+    )
+
+    widgets = [root] + list(root.findChildren(QWidget))
+    for w in widgets:
+        if w in skip_set:
+            continue
+        if isinstance(w, FluentLabelBase):
+            if isinstance(w, CaptionLabel):
+                w.setTextColor(QColor(pal_light["text_secondary"]), QColor(pal_dark["text_secondary"]))
+            else:
+                w.setTextColor(QColor(pal_light["text_primary"]), QColor(pal_dark["text_primary"]))
+        elif isinstance(w, ComboBox):
+            _bind_once(w, light_cb_qss, "")
+        elif isinstance(w, PushButton) and not isinstance(w, PrimaryPushButton):
+            _bind_once(w, light_btn_qss, "")
+        elif isinstance(w, (CheckBox, SwitchButton)):
+            _bind_once(w, light_toggle_qss, "")
+        elif isinstance(w, (LineEdit, PasswordLineEdit)):
+            _bind_once(w, light_edit_qss, "")
+        elif isinstance(w, NavigationWidget):
+            w.setTextColor(QColor(pal_light["text_primary"]), QColor(pal_dark["text_primary"]))
+            w.setIndicatorColor(QColor(pal_light["accent"]), QColor(pal_dark["accent"]))
+        elif isinstance(w, NavigationPanel):
+            _bind_once(w, light_nav_qss, "")
+
 

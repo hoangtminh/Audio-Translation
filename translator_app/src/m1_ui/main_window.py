@@ -14,7 +14,7 @@ try:
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
         QFileDialog, QMessageBox, QSystemTrayIcon, QMenu
     )
-    from PyQt6.QtCore import Qt
+    from PyQt6.QtCore import Qt, QTimer, QEvent
     from PyQt6.QtGui import QFont, QColor, QKeySequence, QShortcut, QIcon
     from qfluentwidgets import (
         FluentWindow, FluentIcon as FIF, NavigationItemPosition,
@@ -29,7 +29,7 @@ except ImportError:
             QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
             QFileDialog, QMessageBox, QSystemTrayIcon, QMenu
         )
-        from PySide6.QtCore import Qt
+        from PySide6.QtCore import Qt, QTimer, QEvent
         from PySide6.QtGui import QFont, QColor, QKeySequence, QShortcut, QIcon
         from qfluentwidgets import (
             FluentWindow, FluentIcon as FIF, NavigationItemPosition,
@@ -46,22 +46,27 @@ from src.m1_ui.controller import PipelineCoordinator, ModelDownloadWorker
 from src.m2_capture.audio_capture import AudioCapture
 from src.m8_virtual_mic.virtual_audio import VirtualAudioEndpoint
 
-from src.m1_ui.styles import THEME_PALETTE, get_theme_palette, init_app_fonts
+from src.m1_ui.styles import (
+    THEME_PALETTE,
+    get_theme_palette,
+    init_app_fonts,
+    get_scrollbar_qss,
+    apply_app_palette,
+    apply_fluent_theme_overrides,
+)
 from src.m1_ui.signals import PipelineSignals
 from src.m1_ui.dialogs import (
     show_guide_dialog,
-    show_about_dialog,
-    show_architecture_dialog,
-    AzureConfigDialog
+    CloudConfigDialog,
+    AppSettingsDialog,
+    ExitConfirmDialog,
 )
 from src.m1_ui.components import (
-    AppMenuBar,
     HeaderBar,
-    WaveformCard,
     TranscriptPanel,
     SettingsPanel,
     TelemetryFooter,
-    OscilloscopeWidget
+    FloatingMiniWindow,
 )
 
 Qt_Horizontal = getattr(Qt.Orientation, "Horizontal", getattr(Qt, "Horizontal", None))
@@ -91,10 +96,12 @@ if PYQT6_AVAILABLE:
             self.is_streaming = False
             self.is_paused = False
             self.is_muted = False
+            self._is_mini_mode = False
+            self._closing_app = False
 
             self.setWindowTitle("AI Audio Translator - SOICT / HUST")
-            self.resize(890, 560)
-            self.setMinimumSize(820, 500)
+            self.resize(980, 660)
+            self.setMinimumSize(860, 560)
 
             # Cài đặt logo icon cho cửa sổ ứng dụng và TitleBar
             from src.core.paths import get_asset_path
@@ -118,7 +125,9 @@ if PYQT6_AVAILABLE:
             self.signals.volume_signal.connect(self._on_coord_volume)
             self.signals.vad_signal.connect(self._on_coord_vad)
             self.signals.transcript_signal.connect(self._on_coord_transcript)
+            self.signals.partial_transcript_signal.connect(self._on_coord_partial_transcript)
             self.signals.status_signal.connect(self._on_coord_status)
+            self.signals.error_signal.connect(self._on_coord_error)
 
             self._init_components()
             self._bind_signals()
@@ -133,58 +142,65 @@ if PYQT6_AVAILABLE:
             self._refresh_devices()
             self._sync_voices()
 
+            # Khi vừa mở app (chưa bật thu âm để dịch), luôn truyền âm thanh gốc M2 -> M8
+            if not getattr(self.coordinator.config, "mock_mode", False):
+                if self.coordinator.start_passthrough():
+                    self._sync_status("Sẵn sàng thu âm (Mic truyền trực tiếp)", "normal")
+
         def _init_components(self):
-            """Khởi tạo và lắp ráp các components vào Fluent Window sử dụng Sidebar bên trái."""
+            """Khởi tạo và lắp ráp các components theo bố cục Settings trên đỉnh & 2 hộp hội thoại song song."""
             self.home_interface = QWidget(self)
             self.home_interface.setObjectName("translatorInterface")
 
             main_vbox = QVBoxLayout(self.home_interface)
             main_vbox.setContentsMargins(10, 8, 10, 8)
-            main_vbox.setSpacing(0)
-
-            # Layout 2 cột chính
-            content_layout = QHBoxLayout()
-            content_layout.setContentsMargins(0, 0, 0, 0)
-            content_layout.setSpacing(10)
+            main_vbox.setSpacing(8)
 
             # =================================================================
-            # CỘT TRÁI: SettingsPanel (275px)
+            # 1. HÀNG TRÊN CÙNG: SettingsPanel (ngang)
             # =================================================================
             initial_vol = getattr(self.coordinator.config, "volume", 80)
-            self.settings_panel = SettingsPanel(initial_volume=initial_vol, parent=self.home_interface)
+            lang_cfg = getattr(self.coordinator.config, "voices", None)
+            self.settings_panel = SettingsPanel(
+                initial_volume=initial_vol,
+                lang_config=lang_cfg,
+                parent=self.home_interface
+            )
             initial_asr = getattr(self.coordinator.config.asr, "engine", "auto")
             self.settings_panel.set_asr_engine(initial_asr)
             initial_mt = getattr(getattr(self.coordinator.config, "mt", None), "engine", "auto")
             self.settings_panel.set_mt_engine(initial_mt)
-            content_layout.addWidget(self.settings_panel)
+            self.settings_panel.set_languages(
+                self.coordinator.config.src_lang,
+                self.coordinator.config.tgt_lang
+            )
+            main_vbox.addWidget(self.settings_panel, stretch=0)
 
             # =================================================================
-            # CỘT PHẢI: HeaderBar, WaveformCard, TranscriptPanel, TelemetryFooter
+            # 2. THANH TRẠNG THÁI & CỤM NÚT ĐIỀU KHIỂN (Ngay dưới Settings)
             # =================================================================
-            right_container = QWidget(self.home_interface)
-            right_layout = QVBoxLayout(right_container)
-            right_layout.setContentsMargins(0, 0, 0, 0)
-            right_layout.setSpacing(7)
+            self.header_bar = HeaderBar(parent=self.home_interface)
+            main_vbox.addWidget(self.header_bar, stretch=0)
 
-            # Header trạng thái
-            self.header_bar = HeaderBar(parent=right_container)
-            right_layout.addWidget(self.header_bar)
+            # Bỏ thành phần Oscilloscope theo yêu cầu giao diện mới
+            self.waveform_card = None
 
-            # Khung sóng âm Oscilloscope
-            self.waveform_card = WaveformCard(parent=right_container)
-            right_layout.addWidget(self.waveform_card)
+            # =================================================================
+            # 3. HAI HỘP HỘI THOẠI SONG SONG (KẾT QUẢ ASR | KẾT QUẢ DỊCH)
+            # =================================================================
+            self.transcript_panel = TranscriptPanel(parent=self.home_interface)
+            main_vbox.addWidget(self.transcript_panel, stretch=1)
 
-            # Khung văn bản ASR & TTS
-            self.transcript_panel = TranscriptPanel(parent=right_container)
-            right_layout.addWidget(self.transcript_panel, stretch=1)
-
-            # Footer Telemetry
-            self.footer_bar = TelemetryFooter(parent=right_container)
+            # =================================================================
+            # 4. FOOTER TELEMETRY GỌN GÀNG Ở ĐÁY
+            # =================================================================
+            self.footer_bar = TelemetryFooter(parent=self.home_interface)
             self.lbl_footer_metrics = self.footer_bar
-            right_layout.addWidget(self.footer_bar)
+            main_vbox.addWidget(self.footer_bar, stretch=0)
 
-            content_layout.addWidget(right_container, stretch=1)
-            main_vbox.addLayout(content_layout, stretch=1)
+            # Cửa sổ thu gọn nổi (khi thu nhỏ ứng dụng)
+            self.mini_window = FloatingMiniWindow()
+            self.mini_window.set_target_badge(self.coordinator.config.tgt_lang)
 
             # 1. Trang làm việc chính trên Sidebar (Giao diện Phiên dịch)
             self.addSubInterface(self.home_interface, FIF.CHAT, "Phiên dịch")
@@ -200,23 +216,23 @@ if PYQT6_AVAILABLE:
                     position=NavigationItemPosition.TOP
                 )
                 self.navigationInterface.addItem(
-                    routeKey="nav_arch",
-                    icon=FIF.TILES,
-                    text="Kiến trúc M1-M8",
-                    onClick=lambda: show_architecture_dialog(self),
+                    routeKey="nav_cloud",
+                    icon=FIF.CLOUD,
+                    text="Cấu hình API Đám Mây",
+                    onClick=self._open_cloud_config,
                     selectable=False,
                     position=NavigationItemPosition.TOP
                 )
                 self.navigationInterface.addItem(
-                    routeKey="nav_azure",
+                    routeKey="nav_app_settings",
                     icon=FIF.SETTING,
-                    text="Cấu hình Azure (F0)",
-                    onClick=self._open_azure_config,
+                    text="Cài đặt ứng dụng",
+                    onClick=self._open_app_settings,
                     selectable=False,
                     position=NavigationItemPosition.TOP
                 )
 
-                # Chân trang Sidebar: Đổi giao diện (Sáng/Tối), Hướng dẫn, Giới thiệu & Thoát
+                # Chân trang Sidebar: Đổi giao diện (Sáng/Tối) và Hướng dẫn
                 self.navigationInterface.addItem(
                     routeKey="nav_theme",
                     icon=FIF.BRUSH,
@@ -230,21 +246,6 @@ if PYQT6_AVAILABLE:
                     icon=FIF.HELP,
                     text="Hướng dẫn sử dụng",
                     onClick=self._show_help_dialog,
-                    selectable=False,
-                    position=NavigationItemPosition.BOTTOM
-                )
-                self.navigationInterface.addItem(
-                    routeKey="nav_about",
-                    icon=FIF.INFO,
-                    text="Giới thiệu đề tài",
-                    onClick=lambda: show_about_dialog(self),
-                    position=NavigationItemPosition.BOTTOM
-                )
-                self.navigationInterface.addItem(
-                    routeKey="nav_exit",
-                    icon=FIF.POWER_BUTTON,
-                    text="Thoát ứng dụng (Ctrl+Q)",
-                    onClick=self.exit_app,
                     selectable=False,
                     position=NavigationItemPosition.BOTTOM
                 )
@@ -264,7 +265,28 @@ if PYQT6_AVAILABLE:
             self.settings_panel.theme_toggle_clicked.connect(self._toggle_theme)
             self.settings_panel.refresh_devices_clicked.connect(self._refresh_devices)
             self.settings_panel.download_model_requested.connect(self._start_download_model)
-            self.settings_panel.azure_config_requested.connect(self._open_azure_config)
+            self.settings_panel.cloud_config_requested.connect(self._open_cloud_config)
+
+            # HeaderBar & FloatingMiniWindow signals (cùng bộ nút action đồng bộ)
+            for bar in (self.header_bar, self.mini_window):
+                bar.start_clicked.connect(self._start_stream)
+                bar.pause_clicked.connect(self._pause_stream)
+                bar.resume_clicked.connect(self._resume_stream)
+                bar.stop_clicked.connect(self._stop_and_new_record)
+                bar.mute_clicked.connect(self._toggle_mute)
+                bar.save_record_clicked.connect(self._export_log)
+                bar.clear_clicked.connect(self._clear_transcripts)
+
+            self.mini_window.expand_clicked.connect(self.restore_from_mini_mode)
+            self.mini_window.quit_requested.connect(self._on_mini_quit_requested)
+            self.mini_window.copy_clicked.connect(self.transcript_panel.copy_tgt)
+            self.mini_window.play_tts_clicked.connect(self._play_current_tts)
+
+            # Nối phát âm thanh TTS trực tiếp
+            if hasattr(self.transcript_panel, "btn_play_tts"):
+                self.transcript_panel.btn_play_tts.clicked.connect(self._play_current_tts)
+            if hasattr(self.settings_panel, "btn_test_voice"):
+                self.settings_panel.btn_test_voice.clicked.connect(self._play_test_voice)
 
             # Phím tắt thao tác nhanh
             try:
@@ -281,7 +303,26 @@ if PYQT6_AVAILABLE:
             self.coordinator.on_volume = lambda vol, rms: self.signals.volume_signal.emit(vol, rms)
             self.coordinator.on_vad = lambda vad: self.signals.vad_signal.emit(vad)
             self.coordinator.on_transcript = lambda src, tgt, m: self.signals.transcript_signal.emit(src, tgt, m)
+            self.coordinator.on_partial_transcript = lambda stage, txt: self.signals.partial_transcript_signal.emit(stage, txt)
             self.coordinator.on_status = lambda txt, cls: self.signals.status_signal.emit(txt, cls)
+            self.coordinator.on_error = lambda msg: self.signals.error_signal.emit(msg)
+
+        def _sync_recorder_state(self, state: str):
+            self.settings_panel.set_recorder_state(state)
+            self.header_bar.set_recorder_state(state)
+            self.mini_window.set_recorder_state(state)
+
+        def _sync_status(self, text: str, state_type: str = "normal"):
+            self.header_bar.set_status(text, state_type)
+            self.mini_window.set_status(text, state_type)
+
+        def _sync_alert(self, msg: str, level: str = "warning"):
+            self.header_bar.set_alert(msg, level)
+            self.mini_window.set_alert(msg, level)
+
+        def _clear_alert(self):
+            self.header_bar.clear_alert()
+            self.mini_window.clear_alert()
 
         # =====================================================================
         # CÁC HÀM XỬ LÝ HÀNH ĐỘNG (ACTION HANDLERS)
@@ -295,24 +336,24 @@ if PYQT6_AVAILABLE:
                 # 1. Cập nhật và đồng bộ thiết bị âm thanh từ SettingsPanel
                 self._on_settings_changed(self.settings_panel.get_current_settings())
 
-                # 2. Khởi động pipeline âm thanh (M2 -> M8 realtime passthrough, VAD M3, Whisper M4)
+                # 2. Khởi động pipeline âm thanh
                 self.coordinator.start_pipeline()
 
                 self.is_streaming = True
                 self.is_paused = False
-                self.settings_panel.set_recorder_state("recording")
+                self._sync_recorder_state("recording")
 
-                self.header_bar.set_status("Đang thu & phát trực tiếp tới Mic ảo (Bản ghi mới)", "streaming")
-                self.waveform_card.set_active(True)
-                self.waveform_card.update_vad("MUTED" if self.is_muted else "SPEECH")
-                self.header_bar.reset_latency()
-                self._notify("Đã bắt đầu bản ghi mới: Âm thanh chuyển trực tiếp ra Mic ảo (M2 ➔ M8) & Nhận diện tiếng Việt (M4).")
+                if self.is_muted:
+                    self._sync_status("Đã tắt Mic (Muted)", "muted")
+                else:
+                    self._sync_status("Đang lắng nghe...", "streaming")
+                self._clear_alert()
+                self._notify("Đã bắt đầu bản ghi mới: Âm thanh chuyển trực tiếp ra Mic ảo & Nhận diện giọng nói.")
             except Exception as e:
                 self.is_streaming = False
                 self.is_paused = False
-                self.settings_panel.set_recorder_state("idle")
-                self.header_bar.set_status("Lỗi khởi động thu âm", "muted")
-                self.waveform_card.set_active(False)
+                self._sync_recorder_state("idle")
+                self._sync_status(f"Lỗi khởi động thu âm: {e}", "error")
                 QMessageBox.critical(self, "Lỗi khởi động", f"Không thể bắt đầu thu âm:\n{str(e)}")
 
         def _pause_stream(self):
@@ -322,12 +363,13 @@ if PYQT6_AVAILABLE:
 
             self.coordinator.pause_pipeline()
             self.is_paused = True
-            self.settings_panel.set_recorder_state("paused")
+            self._sync_recorder_state("paused")
 
-            self.header_bar.set_status("Đang tạm dừng thu âm (Tạm dừng)", "muted")
-            self.waveform_card.set_active(False)
-            self.waveform_card.update_vad("PAUSED")
-            self._notify("Đã tạm dừng thu âm tạm thời.")
+            if self.is_muted:
+                self._sync_status("Đã tắt Mic (Muted)", "muted")
+            else:
+                self._sync_status("Đang tạm dừng (Mic truyền trực tiếp)", "normal")
+            self._notify("Đã tạm dừng dịch. Âm thanh gốc vẫn đang truyền qua đầu ra.")
 
         def _resume_stream(self):
             """Tiếp tục thu âm bản ghi hiện tại sau khi tạm dừng (Resume)."""
@@ -336,11 +378,12 @@ if PYQT6_AVAILABLE:
 
             self.coordinator.resume_pipeline()
             self.is_paused = False
-            self.settings_panel.set_recorder_state("recording")
+            self._sync_recorder_state("recording")
 
-            self.header_bar.set_status("Đang thu & phát trực tiếp tới Mic ảo", "streaming")
-            self.waveform_card.set_active(True)
-            self.waveform_card.update_vad("MUTED" if self.is_muted else "SPEECH")
+            if self.is_muted:
+                self._sync_status("Đã tắt Mic (Muted)", "muted")
+            else:
+                self._sync_status("Đang lắng nghe...", "streaming")
             self._notify("Đã tiếp tục thu âm.")
 
         def _stop_and_new_record(self):
@@ -350,20 +393,24 @@ if PYQT6_AVAILABLE:
 
             self.is_streaming = False
             self.is_paused = False
-            self.settings_panel.set_recorder_state("idle")
+            self._sync_recorder_state("idle")
 
             try:
-                self.coordinator.stop_pipeline()
+                self.coordinator.stop_pipeline(resume_passthrough=True)
             except Exception:
                 pass
 
-            # Dừng ghi nhưng giữ nguyên văn bản đã nhận diện (chỉ xóa khi người dùng bấm Xóa)
+            # Dừng dịch -> giữ nguyên văn bản đã nhận diện và truyền trực tiếp âm thanh gốc M2 -> M8
             self.footer_bar.clear()
-            self.waveform_card.set_active(False)
-            self.waveform_card.update_vad("STANDBY")
-            self.header_bar.reset_latency()
-            self.header_bar.set_status("Đã dừng thu âm", "normal")
-            self._notify("Đã dừng bản ghi. Văn bản nhận diện được giữ nguyên cho tới khi bạn bấm Xóa.")
+            self._clear_alert()
+            self.mini_window.set_pending_translation("clear", "")
+            if self.is_muted:
+                self._sync_status("Đã tắt Mic (Muted)", "muted")
+            elif getattr(self.coordinator, "is_passthrough", False):
+                self._sync_status("Sẵn sàng thu âm (Mic truyền trực tiếp)", "normal")
+            else:
+                self._sync_status("Sẵn sàng thu âm", "normal")
+            self._notify("Đã dừng dịch. Âm thanh gốc từ Micro đang truyền thẳng qua đầu ra.")
 
         def _stop_stream(self):
             """Dừng hẳn record (hàm tương thích ngược)."""
@@ -383,23 +430,27 @@ if PYQT6_AVAILABLE:
             self.is_muted = not self.is_muted
             self.coordinator.toggle_mute()
             self.settings_panel.set_muted_state(self.is_muted)
+            self.header_bar.set_muted_state(self.is_muted)
+            self.mini_window.set_muted_state(self.is_muted)
 
             if self.is_muted:
-                self.header_bar.set_status("Đã tắt Mic (Muted)", "muted")
-                self.waveform_card.update_vad("MUTED")
-                self.waveform_card.set_active(False)
+                self._sync_status("Đã tắt Mic (Muted)", "muted")
             else:
-                current_status = "Đang thu & phát tới Mic ảo" if self.is_streaming else "Sẵn sàng thu"
-                status_type = "streaming" if self.is_streaming else "normal"
-                self.header_bar.set_status(current_status, status_type)
-                self.waveform_card.update_vad("SPEECH" if self.is_streaming else "STANDBY")
-                self.waveform_card.set_active(self.is_streaming)
+                if self.is_paused:
+                    self._sync_status("Đang tạm dừng (Mic truyền trực tiếp)", "normal")
+                elif self.is_streaming:
+                    self._sync_status("Đang lắng nghe...", "streaming")
+                elif getattr(self.coordinator, "is_passthrough", False):
+                    self._sync_status("Sẵn sàng thu âm (Mic truyền trực tiếp)", "normal")
+                else:
+                    self._sync_status("Sẵn sàng thu âm", "normal")
 
         def _clear_transcripts(self):
             """Xóa trắng nội dung nhận dạng và dịch thuật khi người dùng chủ động yêu cầu."""
             self.transcript_panel.clear()
+            self.mini_window.clear_translations()
             self.footer_bar.clear()
-            self.header_bar.reset_latency()
+            self._clear_alert()
             self._notify("Đã xóa nội dung văn bản gốc và bản dịch.")
 
         def _swap_languages(self):
@@ -410,6 +461,7 @@ if PYQT6_AVAILABLE:
             """Đồng bộ huy hiệu ngôn ngữ trên khung văn bản khi ngôn ngữ đảo chiều."""
             self.transcript_panel.set_source_badge(src)
             self.transcript_panel.set_target_badge(tgt)
+            self.mini_window.set_target_badge(tgt)
 
         def _on_settings_changed(self, cfg: dict = None):
             """Đồng bộ thiết lập người dùng vào Pipeline Coordinator."""
@@ -424,12 +476,15 @@ if PYQT6_AVAILABLE:
                 input_dev=cfg.get("input_dev"),
                 output_dev=cfg.get("output_dev"),
                 asr_engine=cfg.get("asr_engine"),
-                mt_engine=cfg.get("mt_engine")
+                mt_engine=cfg.get("mt_engine"),
+                tts_engine=cfg.get("tts_engine"),
+                enable_voice_translation=cfg.get("enable_voice_translation")
             )
             if "src_lang" in cfg:
                 self.transcript_panel.set_source_badge(cfg["src_lang"])
             if "tgt_lang" in cfg:
                 self.transcript_panel.set_target_badge(cfg["tgt_lang"])
+                self.mini_window.set_target_badge(cfg["tgt_lang"])
 
         def _refresh_devices(self):
             """Làm mới danh sách thiết bị âm thanh thật từ hệ thống PipeWire / ALSA."""
@@ -445,6 +500,31 @@ if PYQT6_AVAILABLE:
             """Đồng bộ danh sách giọng đọc theo ngôn ngữ đích."""
             voice_map = getattr(self.coordinator.config.voices, "VOICE_MAP", {})
             self.settings_panel.set_voice_map(voice_map)
+
+        def _play_current_tts(self):
+            """Phát âm thanh của bản dịch hiện tại trên màn hình qua TTS."""
+            text = self.transcript_panel.get_tts_text() if hasattr(self.transcript_panel, "get_tts_text") else ""
+            if not text:
+                text = self.transcript_panel.txt_tts.toPlainText().strip()
+            if not text:
+                self._notify("Chưa có bản dịch để phát âm thanh.")
+                return
+            self._notify("Đang phát âm thanh bản dịch...")
+            self.coordinator.play_tts_text(text)
+
+        def _play_test_voice(self):
+            """Nghe thử giọng đọc được chọn."""
+            cfg = self.settings_panel.get_current_settings()
+            voice_id = cfg.get("voice")
+            tgt_lang = cfg.get("tgt_lang")
+            tts_engine = cfg.get("tts_engine", "auto")
+
+            # Đồng bộ cấu hình mới nhất vào coordinator
+            self._on_settings_changed(cfg)
+
+            voice_label = self.settings_panel.cb_voice.currentText()
+            self._notify(f"Đang phát âm thanh thử nghiệm: {voice_label} ({tgt_lang.upper()})...")
+            self.coordinator.play_test_voice(voice_id=voice_id, lang=tgt_lang, engine=tts_engine)
 
         def _export_log(self):
             """Xuất lịch sử phiên dịch ra file text."""
@@ -477,29 +557,28 @@ if PYQT6_AVAILABLE:
             elif asr_text or tts_text:
                 self._notify("Đã sao chép nhật ký phiên dịch.")
 
-        def _open_azure_config(self):
-            """Mở hộp thoại cấu hình Dịch Thuật Đám Mây (Azure, DeepL, LibreTranslate)."""
-            dlg = AzureConfigDialog(self.coordinator.config, self)
-            dlg.credentials_saved.connect(self._on_azure_credentials_saved)
+        def _open_cloud_config(self):
+            """Mở hộp thoại cấu hình API Đám Mây (DeepL, Google Cloud, ElevenLabs)."""
+            dlg = CloudConfigDialog(self.coordinator.config, self)
             if hasattr(dlg, "all_credentials_saved"):
                 dlg.all_credentials_saved.connect(self._on_cloud_credentials_saved)
             dlg.exec()
 
-        def _on_azure_credentials_saved(self, key: str, region: str):
-            """Cập nhật thông tin xác thực Azure vào Coordinator."""
-            self.coordinator.update_config(azure_key=key, azure_region=region)
-            self._notify("Đã lưu cấu hình Microsoft Azure Translator (F0).", "success")
+        def _open_app_settings(self):
+            """Mở hộp thoại cài đặt chung của ứng dụng (cảnh báo thoát & khử vọng AEC)."""
+            dlg = AppSettingsDialog(self.coordinator.config, self.current_theme, self)
+            if dlg.exec():
+                aec_enabled = bool(getattr(self.coordinator.config, "enable_echo_cancellation", True))
+                if hasattr(self.coordinator, "capture") and hasattr(self.coordinator.capture, "echo_canceller"):
+                    self.coordinator.capture.echo_canceller.enabled = aec_enabled
+                if aec_enabled and hasattr(self.coordinator, "virtual_audio") and hasattr(self.coordinator.virtual_audio, "ensure_pipewire_echo_cancel"):
+                    self.coordinator.virtual_audio.ensure_pipewire_echo_cancel()
+                self._notify("Đã lưu cài đặt ứng dụng.", "success")
 
         def _on_cloud_credentials_saved(self, creds: dict):
-            """Cập nhật toàn bộ thông tin xác thực đám mây vào Coordinator."""
-            self.coordinator.update_config(
-                azure_key=creds.get("azure_key"),
-                azure_region=creds.get("azure_region"),
-                deepl_key=creds.get("deepl_key"),
-                libre_url=creds.get("libre_url"),
-                libre_key=creds.get("libre_key")
-            )
-            self._notify("Đã đồng bộ cấu hình dịch thuật Cloud (Azure, DeepL, LibreTranslate).", "success")
+            """Cập nhật thông tin xác thực đám mây vào Coordinator."""
+            self.coordinator.update_config(deepl_key=creds.get("deepl_key"))
+            self._notify("Đã lưu cấu hình API Đám Mây vào OS Keyring.", "success")
 
         def _start_download_model(self, src: str, tgt: str):
             """Bắt đầu tải mô hình ngoại tuyến cho cặp ngôn ngữ trong luồng ngầm QThread."""
@@ -567,17 +646,24 @@ if PYQT6_AVAILABLE:
             is_dark = (self.current_theme == "dark")
 
             setTheme(Theme.DARK if is_dark else Theme.LIGHT)
-            setThemeColor("#22d3ee" if is_dark else "#0284c7")
+            setThemeColor("#22d3ee" if is_dark else "#0369a1")
+            apply_app_palette(QApplication.instance(), self.current_theme)
 
             self._apply_theme_styles()
+            apply_fluent_theme_overrides(
+                self,
+                self.current_theme,
+                skip_widgets=(self.header_bar.lbl_status_text, self.settings_panel.lbl_dl_status),
+            )
+            if hasattr(self, "titleBar") and hasattr(self.titleBar, "titleLabel"):
+                pal = get_theme_palette(self.current_theme)
+                self.titleBar.titleLabel.setStyleSheet(f"color: {pal['text_primary']};")
 
-            if hasattr(self, "menu_bar") and self.menu_bar:
-                self.menu_bar.set_theme(self.current_theme)
             self.settings_panel.set_theme(self.current_theme)
             self.header_bar.set_theme(self.current_theme)
-            self.waveform_card.set_theme(self.current_theme)
             self.transcript_panel.set_theme(self.current_theme)
             self.footer_bar.set_theme(self.current_theme)
+            self.mini_window.set_theme(self.current_theme)
 
         def toggle_theme(self):
             self._toggle_theme()
@@ -585,44 +671,129 @@ if PYQT6_AVAILABLE:
         def _apply_theme_styles(self):
             pal_dark = get_theme_palette("dark")
             pal_light = get_theme_palette("light")
+            pal = get_theme_palette(self.current_theme)
             if hasattr(self, "setCustomBackgroundColor"):
                 self.setCustomBackgroundColor(light=pal_light["window_bg"], dark=pal_dark["window_bg"])
+            sb_qss = get_scrollbar_qss(self.current_theme)
             self.setStyleSheet(f"""
                 QWidget {{
                     font-family: "{self.font_family}", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
                 }}
+                FluentLabelBase {{
+                    color: {pal['text_primary']};
+                }}
+                {sb_qss}
             """)
 
         # =====================================================================
         # COORDINATOR EVENT LISTENERS (Nhận dữ liệu từ luồng nền)
         # =====================================================================
         def _on_coord_volume(self, vol: int, rms: float):
-            is_speaking = getattr(getattr(self.coordinator, "vad", None), "is_speaking", False)
-            self.waveform_card.update_volume(
-                volume=vol,
-                rms=rms,
-                is_muted=self.is_muted,
-                is_speaking=is_speaking,
-                is_running=self.is_streaming
-            )
+            pass
 
         def _on_coord_vad(self, vad_state: str):
-            effective_state = "MUTED" if self.is_muted else vad_state
-            self.waveform_card.update_vad(effective_state)
-            if effective_state == "SPEECH DETECTED":
-                # Khi phát hiện câu nói mới, đặt trạng thái đo latency
-                self.header_bar.set_latency_p90("...")
+            pass
 
         def _on_coord_transcript(self, src: str, tgt: str, metrics: dict):
-            # Cập nhật liên tục văn bản và tự động xuống dòng giữa các đoạn ngắt quãng
-            self.transcript_panel.append_transcript(src, tgt)
+            # Cập nhật 2 hộp hội thoại song song kèm thời điểm hoàn thành và thời gian xử lý
+            self.transcript_panel.append_transcript(src, tgt, metrics=metrics)
+            self.mini_window.append_translation(tgt, metrics=metrics)
             self.footer_bar.update_metrics(metrics)
 
-            p90 = metrics.get('p90_latency', metrics.get('p95_latency', '--'))
-            self.header_bar.set_latency_p90(p90)
+            # Kiểm tra lỗi hoặc xử lý chậm để hiển thị ngay cạnh trạng thái
+            err_parts = []
+            if metrics.get("asr_error"):
+                err_parts.append(f"ASR lỗi: {metrics['asr_error']}")
+            if metrics.get("mt_error"):
+                err_parts.append(f"Dịch lỗi: {metrics['mt_error']}")
+            if metrics.get("tts_error"):
+                err_parts.append(f"TTS lỗi: {metrics['tts_error']}")
+
+            if err_parts:
+                self._sync_alert(" | ".join(err_parts), "error")
+                return
+
+            slow_msg = metrics.get("slow_warning")
+            if not slow_msg:
+                asr_d = float(metrics.get("asr_duration") or 0.0)
+                mt_d = float(metrics.get("trans_duration") or 0.0)
+                tts_d = float(metrics.get("tts_duration") or 0.0)
+                e2e_d = float(metrics.get("latency_e2e") or 0.0)
+                slow_parts = []
+                if asr_d >= 1.5:
+                    slow_parts.append(f"ASR {asr_d:.2f}s")
+                if mt_d >= 1.5:
+                    slow_parts.append(f"Dịch {mt_d:.2f}s")
+                if tts_d >= 2.5:
+                    slow_parts.append(f"TTS {tts_d:.2f}s")
+                if slow_parts:
+                    slow_msg = f"Xử lý chậm ({', '.join(slow_parts)})"
+                elif e2e_d >= 3.0:
+                    slow_msg = f"Xử lý chậm ({e2e_d:.2f}s)"
+
+            if slow_msg:
+                self._sync_alert(slow_msg, "warning")
+            else:
+                self._clear_alert()
+
+        def _on_coord_partial_transcript(self, stage: str, text: str):
+            """Cập nhật câu đang nhận diện/dịch trực tiếp sang cửa sổ thu gọn."""
+            self.mini_window.set_pending_translation(stage, text)
 
         def _on_coord_status(self, text: str, state_type: str):
-            self.header_bar.set_status(text, state_type)
+            self._sync_status(text, state_type)
+
+        def _on_coord_error(self, err_msg: str):
+            self._sync_alert(err_msg, "error")
+
+        # =====================================================================
+        # CHẾ ĐỘ CỬA SỔ THU GỌN NỔI (FLOATING MINI WINDOW) KHI THU NHỎ
+        # =====================================================================
+        def enter_mini_mode(self):
+            """Thu nhỏ cửa sổ chính vào nền và mở cửa sổ nổi nhỏ trên màn hình."""
+            if self._closing_app or self._force_exit:
+                return
+            self._is_mini_mode = True
+            self.mini_window.set_theme(self.current_theme)
+            self.mini_window.set_target_badge(self.coordinator.config.tgt_lang)
+            self.mini_window.set_recorder_state(self.header_bar.recorder_state)
+            self.mini_window.set_muted_state(self.is_muted)
+            if not self.mini_window._recent_completed and getattr(self.transcript_panel, "_tgt_lines", None):
+                self.mini_window.sync_translations(self.transcript_panel._tgt_lines)
+            self.hide()
+            self.mini_window.show_floating()
+
+        def restore_from_mini_mode(self):
+            """Đóng cửa sổ nổi nhỏ và mở rộng lại cửa sổ chính đầy đủ."""
+            self._is_mini_mode = False
+            self.mini_window.hide()
+            minimized_flag = getattr(Qt.WindowState, "WindowMinimized", getattr(Qt, "WindowMinimized", None))
+            if minimized_flag is not None:
+                self.setWindowState(self.windowState() & ~minimized_flag)
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+        def _on_mini_quit_requested(self):
+            """Xử lý khi bấm nút thoát trên cửa sổ mini (tôn trọng cấu hình confirm_before_exit)."""
+            if not getattr(self.coordinator.config, "confirm_before_exit", True):
+                self.exit_app()
+                return
+
+            dlg = ExitConfirmDialog(self.current_theme, self.mini_window)
+            if dlg.exec():
+                if dlg.dont_ask_again:
+                    self.coordinator.config.confirm_before_exit = False
+                    self.coordinator.config.save_user_settings()
+                self.exit_app()
+
+        def changeEvent(self, event):
+            """Chỉ khi bấm Thu nhỏ (Minimize) mới chuyển sang cửa sổ mini nổi."""
+            win_state_evt = getattr(QEvent.Type, "WindowStateChange", getattr(QEvent, "WindowStateChange", None))
+            if win_state_evt is not None and event.type() == win_state_evt:
+                if self.isMinimized() and not self._closing_app and not self._force_exit and not self._is_mini_mode:
+                    QTimer.singleShot(0, self.enter_mini_mode)
+            super().changeEvent(event)
 
         def _init_system_tray(self, icon: Optional[QIcon]):
             """Khởi tạo khay hệ thống (System Tray) để app tiếp tục chạy ngầm trong nền."""
@@ -655,14 +826,22 @@ if PYQT6_AVAILABLE:
                 self._show_from_tray()
 
         def _show_from_tray(self):
+            if self._is_mini_mode:
+                self.restore_from_mini_mode()
+                return
             self.showNormal()
             self.activateWindow()
 
         def exit_app(self):
             """Thoát hoàn toàn ứng dụng và dừng mọi pipeline."""
             self._force_exit = True
+            self._closing_app = True
+            self._is_mini_mode = False
+            if hasattr(self, "mini_window") and self.mini_window:
+                self.mini_window.hide()
+                self.mini_window.close()
             if self.is_streaming:
-                self.coordinator.stop_pipeline()
+                self.coordinator.stop_pipeline(resume_passthrough=False)
             self.coordinator.close()
             if hasattr(self, "tray_icon") and self.tray_icon:
                 self.tray_icon.hide()
@@ -671,13 +850,18 @@ if PYQT6_AVAILABLE:
 
         def closeEvent(self, event):
             """
-            Khi bấm nút đóng [X]:
+            Khi bấm nút đóng [X] trên cửa sổ chính:
             - Dừng toàn bộ pipeline thu âm & nhận diện và giải phóng micro ảo
-            - Ẩn tray icon nếu có
+            - Đóng cửa sổ mini (nếu có) và ẩn tray icon
             - Chấp nhận sự kiện đóng cửa sổ để Qt thoát sạch sẽ (code 0).
             """
+            self._closing_app = True
+            self._is_mini_mode = False
+            if hasattr(self, "mini_window") and self.mini_window:
+                self.mini_window.hide()
+                self.mini_window.close()
             if self.is_streaming:
-                self.coordinator.stop_pipeline()
+                self.coordinator.stop_pipeline(resume_passthrough=False)
             self.coordinator.close()
             if hasattr(self, "tray_icon") and self.tray_icon:
                 self.tray_icon.hide()
@@ -705,17 +889,17 @@ if PYQT6_AVAILABLE:
         @property
         def lbl_vol_val(self): return self.settings_panel.lbl_vol_val
         @property
-        def btn_start(self): return self.settings_panel.btn_start
+        def btn_start(self): return self.header_bar.btn_start
         @property
-        def btn_stop(self): return getattr(self.settings_panel, "btn_stop", None)
+        def btn_stop(self): return self.header_bar.btn_stop
         @property
-        def btn_toggle(self): return self.settings_panel.btn_start
+        def btn_toggle(self): return self.header_bar.btn_start
         @property
-        def btn_mute(self): return self.settings_panel.btn_mute
+        def btn_mute(self): return self.header_bar.btn_mute
         @property
-        def btn_save(self): return getattr(self.settings_panel, "btn_save", None)
+        def btn_save(self): return self.header_bar.btn_save
         @property
-        def btn_clear(self): return getattr(self.settings_panel, "btn_clear", None)
+        def btn_clear(self): return self.header_bar.btn_clear
         @property
         def btn_theme(self): return getattr(self.settings_panel, "btn_theme", None)
         @property
@@ -731,13 +915,13 @@ if PYQT6_AVAILABLE:
         def badge_pipewire(self): return self.header_bar.badge_pipewire
 
         @property
-        def osc_card(self): return self.waveform_card
+        def osc_card(self): return None
         @property
-        def badge_vad(self): return self.waveform_card.badge_vad
+        def badge_vad(self): return None
         @property
-        def oscilloscope(self): return self.waveform_card.oscilloscope
+        def oscilloscope(self): return None
         @property
-        def lbl_rms(self): return self.waveform_card.lbl_rms
+        def lbl_rms(self): return None
 
         @property
         def asr_card(self): return self.transcript_panel.asr_card
@@ -746,7 +930,7 @@ if PYQT6_AVAILABLE:
         @property
         def btn_copy_asr(self): return self.transcript_panel.btn_copy_asr
         @property
-        def txt_asr(self): return self.transcript_panel.txt_asr
+        def txt_asr(self): return self.transcript_panel.scroll_asr
 
         @property
         def tts_card(self): return self.transcript_panel.tts_card
@@ -755,7 +939,7 @@ if PYQT6_AVAILABLE:
         @property
         def btn_copy_tts(self): return self.transcript_panel.btn_copy_tts
         @property
-        def txt_tts(self): return self.transcript_panel.txt_tts
+        def txt_tts(self): return self.transcript_panel.scroll_tts
 
     MainWindow = QtAudioTranslatorApp
 else:

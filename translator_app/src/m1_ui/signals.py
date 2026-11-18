@@ -24,6 +24,7 @@ class PipelineSignals(QObject):
     volume_signal = Signal(int, float)          # (volume_percentage, rms)
     vad_signal = Signal(str)                    # (vad_state_string)
     transcript_signal = Signal(str, str, dict)  # (asr_text, tts_text, metrics_dict)
+    partial_transcript_signal = Signal(str, str)  # (stage, preview_text)
     status_signal = Signal(str, str)            # (status_text, state_class)
     error_signal = Signal(str)                  # (error_message)
 
