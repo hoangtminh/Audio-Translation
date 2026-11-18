@@ -61,7 +61,12 @@ class PlaybackScheduler:
                 return
 
             if segment_id < self.next_expected_segment_id:
-                return
+                # Van tự phục hồi: Nếu segment_id == 1 và next_expected > 1 (phiên mới hoặc VAD counter reset)
+                if segment_id == 1:
+                    self.next_expected_segment_id = 1
+                    self.pending_segments.clear()
+                else:
+                    return
 
             # 1. Resample sang target_sample_rate và chuẩn hóa kênh
             processed_audio = self._process_audio(audio_pcm, sample_rate, volume_pct)
@@ -110,14 +115,28 @@ class PlaybackScheduler:
         if pcm.ndim > 1:
             pcm = pcm[:, 0]
 
-        # Resample tuyến tính (đảm bảo tốc độ thời gian thực trên Edge/CPU)
+        # Resample chất lượng cao bằng Polyphase Filter (chống méo hài / anti-aliasing)
         if in_sr != self.target_sample_rate and in_sr > 0:
-            duration = len(pcm) / float(in_sr)
-            target_length = int(duration * self.target_sample_rate)
-            if target_length > 0:
-                x_old = np.linspace(0, 1, len(pcm), endpoint=False)
-                x_new = np.linspace(0, 1, target_length, endpoint=False)
-                pcm = np.interp(x_new, x_old, pcm).astype(np.float32)
+            resampled = False
+            try:
+                from math import gcd
+                import scipy.signal as sps
+                divisor = gcd(int(in_sr), int(self.target_sample_rate))
+                up = self.target_sample_rate // divisor
+                down = in_sr // divisor
+                pcm = sps.resample_poly(pcm, up, down).astype(np.float32)
+                resampled = True
+            except Exception:
+                resampled = False
+
+            # Fallback tuyến tính nếu không có scipy
+            if not resampled:
+                duration = len(pcm) / float(in_sr)
+                target_length = int(duration * self.target_sample_rate)
+                if target_length > 0:
+                    x_old = np.linspace(0, 1, len(pcm), endpoint=False)
+                    x_new = np.linspace(0, 1, target_length, endpoint=False)
+                    pcm = np.interp(x_new, x_old, pcm).astype(np.float32)
 
         # Scale theo âm lượng cấu hình (0.0 - 1.0)
         gain = max(0.0, min(float(volume_pct) / 100.0, 1.0))

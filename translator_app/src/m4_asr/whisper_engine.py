@@ -27,7 +27,14 @@ class FasterWhisperEngine(BaseASREngine):
         self.device = device
         self.compute_type = compute_type
         self.download_root = download_root or str(get_user_cache_dir())
-        self.hf_token = hf_token or os.environ.get("HF_TOKEN")
+        if hf_token:
+            self.hf_token = hf_token
+        else:
+            try:
+                from src.core.secret_manager import SecretManager
+                self.hf_token = SecretManager.get_secret("hf_token") or None
+            except Exception:
+                self.hf_token = None
         self.model = None
         self._is_ready = False
         self._init_engine()
@@ -42,9 +49,7 @@ class FasterWhisperEngine(BaseASREngine):
 
     def _init_engine(self):
         try:
-            if self.hf_token:
-                os.environ["HF_TOKEN"] = self.hf_token
-            else:
+            if not self.hf_token:
                 warnings.filterwarnings("ignore", message=".*unauthenticated requests to the HF Hub.*")
                 logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
 

@@ -14,15 +14,18 @@ from src.m4_asr.base_engine import BaseASREngine, ASRResult
 
 
 class SherpaZipformerEngine(BaseASREngine):
-    def __init__(self, model_dir: Union[str, Path], num_threads: int = 2):
+    def __init__(self, model_dir: Union[str, Path], num_threads: int = 2, language: str = "vi"):
         self.model_dir = Path(model_dir)
         self.num_threads = num_threads
+        self.language = (language or "vi").lower()
         self.recognizer = None
         self._is_ready = False
         self._init_engine()
 
     @property
     def name(self) -> str:
+        if self.language == "en":
+            return "Sherpa-Zipformer (English int8)"
         return "Sherpa-Zipformer (Tiếng Việt int8)"
 
     @property
@@ -35,20 +38,21 @@ class SherpaZipformerEngine(BaseASREngine):
 
             encoder = self.model_dir / "encoder.int8.onnx"
             if not encoder.is_file():
-                # Thử tìm file encoder dạng khác
-                candidates = list(self.model_dir.glob("encoder*.onnx"))
+                candidates = sorted(self.model_dir.glob("encoder*.int8.onnx")) or sorted(self.model_dir.glob("encoder*.onnx"))
                 if candidates:
                     encoder = candidates[0]
 
             decoder = self.model_dir / "decoder.onnx"
             if not decoder.is_file():
-                candidates = list(self.model_dir.glob("decoder*.onnx"))
+                all_dec = sorted(self.model_dir.glob("decoder*.onnx"))
+                non_int8 = [p for p in all_dec if ".int8." not in p.name]
+                candidates = non_int8 or all_dec
                 if candidates:
                     decoder = candidates[0]
 
             joiner = self.model_dir / "joiner.int8.onnx"
             if not joiner.is_file():
-                candidates = list(self.model_dir.glob("joiner*.onnx"))
+                candidates = sorted(self.model_dir.glob("joiner*.int8.onnx")) or sorted(self.model_dir.glob("joiner*.onnx"))
                 if candidates:
                     joiner = candidates[0]
 
@@ -111,7 +115,7 @@ class SherpaZipformerEngine(BaseASREngine):
 
         return ASRResult(
             text=text,
-            language="vi",
+            language=self.language,
             duration_sec=duration_sec,
             latency_ms=latency_ms,
             engine_name=self.name

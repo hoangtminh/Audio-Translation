@@ -45,6 +45,12 @@ if os.path.isdir('assets/models/asr/whisper-base-int8'):
 if os.path.isfile('assets/models/vad/silero_vad.onnx'):
     datas.append(('assets/models/vad/silero_vad.onnx', 'assets/models/vad'))
 
+if os.path.isfile('assets/tts_catalog.json'):
+    datas.append(('assets/tts_catalog.json', 'assets'))
+
+if os.path.isdir('assets/models/tts'):
+    datas.append(('assets/models/tts', 'assets/models/tts'))
+
 try:
     datas += collect_data_files('faster_whisper')
 except Exception:
@@ -113,8 +119,25 @@ a = Analysis(
         'src.m5_mt.argos_engine',
         'src.m5_mt.azure_engine',
         'src.m5_mt.google_api_engine',
-        'src.m5_mt.bergamot_engine',
-        'src.m5_translation',
+        'src.m5_mt.deepl_engine',
+        'src.m5_mt.nllb_engine',
+        'piper',
+        'piper.config',
+        'piper.voice',
+        'kokoro_onnx',
+        'edge_tts',
+        'cryptography',
+        'src.m6_tts',
+        'src.m6_tts.base',
+        'src.m6_tts.piper_engine',
+        'src.m6_tts.kokoro_engine',
+        'src.m6_tts.edge_tts_engine',
+        'src.m6_tts.google_tts_engine',
+        'src.m6_tts.elevenlabs_engine',
+        'src.m6_tts.sherpa_engine',
+        'src.m6_tts.voice_manager',
+        'src.m6_tts.manager',
+        'src.m6_tts.audio_streamer',
         'src.m6_tts.tts_engine',
         'src.m7_scheduler.playback_scheduler',
         'src.m8_virtual_mic.virtual_audio',

@@ -6,6 +6,7 @@ Provides dynamic path resolution supporting both Development and Frozen (sys._ME
 import os
 import sys
 from pathlib import Path
+from typing import Optional
 
 
 def get_base_dir() -> Path:
@@ -31,11 +32,17 @@ def get_vad_model_path() -> str:
     return get_asset_path("models/vad/silero_vad.onnx")
 
 
-def get_sherpa_zipformer_dir() -> str:
-    """Đường dẫn tới thư mục mô hình Sherpa-ONNX Zipformer tiếng Việt."""
+def get_sherpa_zipformer_dir(lang: str = "vi") -> str:
+    """Đường dẫn tới thư mục mô hình Sherpa-ONNX Zipformer theo ngôn ngữ ('vi' hoặc 'en')."""
     base_dir = get_base_dir()
-    p = base_dir / "assets" / "models" / "asr" / "sherpa_zipformer_vi"
+    folder_name = "sherpa_zipformer_en" if (lang or "").lower().startswith("en") else "sherpa_zipformer_vi"
+    p = base_dir / "assets" / "models" / "asr" / folder_name
     return str(p)
+
+
+def get_sherpa_zipformer_en_dir() -> str:
+    """Đường dẫn tới thư mục mô hình Sherpa-ONNX Zipformer tiếng Anh."""
+    return get_sherpa_zipformer_dir("en")
 
 
 def get_sherpa_sensevoice_dir() -> str:
@@ -209,7 +216,7 @@ def get_nllb_model_dir() -> Path:
 
 
 def get_translation_cache_db() -> Path:
-    """Đường dẫn tới cơ sở dữ liệu SQLite lưu cache bản dịch (LunaTranslator)."""
+    """Đường dẫn tới cơ sở dữ liệu SQLite lưu cache bản dịch (Translation Cache đa tầng)."""
     base_dir = get_base_dir()
     data_dir = base_dir / "data"
     try:
@@ -219,6 +226,47 @@ def get_translation_cache_db() -> Path:
         user_dir = Path.home() / ".local" / "share" / "ai-audio-translator" / "data"
         user_dir.mkdir(parents=True, exist_ok=True)
         return user_dir / "translation_cache.db"
+
+
+def get_tts_catalog_path() -> Path:
+    """Đường dẫn tới file danh mục giọng đọc TTS (tts_catalog.json)."""
+    base_dir = get_base_dir()
+    return base_dir / "assets" / "tts_catalog.json"
+
+
+def get_tts_models_dir() -> Path:
+    """
+    Thư mục lưu trữ mô hình giọng đọc TTS (.onnx, .bin).
+    Ưu tiên 1: assets/models/tts trong bundle ứng dụng.
+    Ưu tiên 2: ~/.cache/ai_audio_translator/models/tts (chuẩn cache người dùng).
+    """
+    base_dir = get_base_dir()
+    bundle_dir = base_dir / "assets" / "models" / "tts"
+
+    if getattr(sys, "frozen", False):
+        user_cache_tts = Path.home() / ".cache" / "ai_audio_translator" / "models" / "tts"
+        try:
+            user_cache_tts.mkdir(parents=True, exist_ok=True)
+            return user_cache_tts
+        except OSError:
+            pass
+
+    try:
+        bundle_dir.mkdir(parents=True, exist_ok=True)
+        return bundle_dir
+    except OSError:
+        user_cache_tts = Path.home() / ".cache" / "ai_audio_translator" / "models" / "tts"
+        user_cache_tts.mkdir(parents=True, exist_ok=True)
+        return user_cache_tts
+
+
+def get_google_credentials_path() -> Optional[Path]:
+    """
+    Không đọc credentials từ biến môi trường hay file cấu hình trong thư mục app/.
+    Google Service Account JSON được quản lý an toàn qua SecretManager (OS Keyring).
+    """
+    return None
+
 
 
 

@@ -1,5 +1,5 @@
 """
-Tầng 0: Bộ đệm dịch thuật siêu tốc đa cấp (LunaTranslator Cache).
+Tầng 0: Bộ đệm dịch thuật siêu tốc đa cấp (Multi-tier Translation Cache: RAM LRU + SQLite DB).
 Khoa Kỹ thuật Máy tính - SOICT / HUST
 
 Kết hợp:

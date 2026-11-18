@@ -97,6 +97,13 @@ class SherpaSenseVoiceEngine(BaseASREngine):
 
         try:
             stream = self.recognizer.create_stream()
+            # Áp dụng chỉ định ngôn ngữ nếu có (en, zh, ja, ko, yue)
+            if target_lang and target_lang.lower() not in ("auto", "vi"):
+                try:
+                    stream.set_option("language", target_lang.lower())
+                except Exception:
+                    pass
+
             stream.accept_waveform(sample_rate, samples)
             self.recognizer.decode_stream(stream)
 

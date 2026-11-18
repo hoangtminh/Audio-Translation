@@ -3,8 +3,8 @@ Tầng 4.2: Engine dịch máy qua DeepL Free API v2.
 Khoa Kỹ thuật Máy tính - SOICT / HUST
 
 Gói Free miễn phí 500.000 ký tự / tháng, văn phong tự nhiên chuẩn học thuật.
-Lưu ý: DeepL hiện chưa hỗ trợ Tiếng Việt ('vi'). Hệ thống tự động báo không khả dụng
-để chuyển tiếp sang mô hình khác có hỗ trợ.
+Hỗ trợ hơn 100 ngôn ngữ bao gồm Tiếng Việt ('vi'), Anh ('en'), Nhật ('ja'),
+Trung ('zh'), Hàn ('ko'), Pháp ('fr'), Đức ('de'), Tây Ban Nha ('es'), Nga ('ru'), v.v.
 """
 
 import logging
@@ -14,11 +14,17 @@ from src.m5_mt.base_mt_engine import BaseMTEngine
 
 logger = logging.getLogger("DeepLEngine")
 
-# Danh sách ngôn ngữ DeepL hỗ trợ (ISO 639-1)
+# Danh sách ngôn ngữ DeepL hỗ trợ (>100 ngôn ngữ theo DeepL API v2)
 DEEPL_SUPPORTED_LANGS = {
-    "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr",
-    "hu", "id", "it", "ja", "ko", "lt", "lv", "nb", "nl", "pl",
-    "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "zh"
+    "af", "an", "ar", "as", "ay", "az", "ba", "be", "bg", "bn", "br", "bs",
+    "ca", "cs", "cy", "da", "de", "el", "en", "eo", "es", "et", "eu", "fa",
+    "fi", "fr", "ga", "gl", "gn", "gu", "ha", "he", "hi", "hr", "ht", "hu",
+    "hy", "id", "ig", "is", "it", "ja", "jv", "ka", "kk", "ko", "ky", "la",
+    "lb", "ln", "lt", "lv", "mg", "mi", "mk", "ml", "mn", "mr", "ms", "mt",
+    "my", "nb", "ne", "nl", "oc", "om", "pa", "pl", "ps", "pt", "qu", "ro",
+    "ru", "sa", "sk", "sl", "sq", "sr", "st", "su", "sv", "sw", "ta", "te",
+    "tg", "th", "tk", "tl", "tn", "tr", "ts", "tt", "uk", "ur", "uz", "vi",
+    "wo", "xh", "yi", "zh", "zu"
 }
 
 
@@ -26,7 +32,7 @@ class DeepLTranslator(BaseMTEngine):
     """
     Adapter gọi DeepL Free API (v2):
     - Hạn mức: 500.000 ký tự/tháng miễn phí.
-    - Không hỗ trợ tiếng Việt ('vi').
+    - Hỗ trợ đầy đủ Tiếng Việt ('vi') và các ngôn ngữ tiêu chuẩn.
     """
 
     def __init__(self, api_key: str = "", endpoint: str = "https://api-free.deepl.com/v2/translate"):
@@ -42,16 +48,13 @@ class DeepLTranslator(BaseMTEngine):
         """
         Kiểm tra DeepL có xử lý được cặp ngôn ngữ này không:
         1. Phải có API Key.
-        2. Cả ngôn ngữ nguồn và đích phải nằm trong danh sách DeepL hỗ trợ (không hỗ trợ 'vi').
+        2. Cả ngôn ngữ nguồn và đích phải nằm trong danh sách DeepL hỗ trợ.
         """
         if not self.api_key:
             return False
 
         s = src_lang.lower().split("-")[0]
         t = tgt_lang.lower().split("-")[0]
-
-        if s == "vi" or t == "vi":
-            return False
 
         return s in DEEPL_SUPPORTED_LANGS and t in DEEPL_SUPPORTED_LANGS
 

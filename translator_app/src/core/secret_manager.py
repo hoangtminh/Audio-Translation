@@ -1,17 +1,17 @@
 """
 src/core/secret_manager.py
-Quản lý khóa bí mật an toàn (API Keys) cho ứng dụng Desktop AI Audio Translator.
-Khoa Kỹ thuật Máy tính - SOICT / HUST
+Quản lý khóa bí mật an toàn (API Keys & Private Credentials) cho ứng dụng Desktop AI Audio Translator.
 
-Tuân thủ kiến trúc bảo mật:
-1. Sử dụng OS Keyring (GNOME Keyring, KWallet, Windows Credential Manager, macOS Keychain).
-2. Fallback tự động sang file ẩn .secrets.json (chmod 600) tại thư mục cấu hình OS.
+Nguyên tắc bảo mật:
+1. Lưu trữ trực tiếp trong OS Keyring (GNOME Keyring / SecretService, KWallet, Windows Credential Manager, macOS Keychain).
+2. Chỉ fallback sang kho lưu trữ người dùng tại thư mục OS (chmod 600) khi môi trường không có Keyring hoạt động.
+3. Tuyệt đối KHÔNG đọc/gắn key vào biến môi trường (os.environ) hoặc file cấu hình nằm trong thư mục app.
 """
 
 import os
 import json
 import logging
-from typing import Optional, Dict
+from typing import Optional
 
 logger = logging.getLogger("SecretManager")
 
@@ -32,12 +32,30 @@ class SecretManager:
         return str(config_dir / ".secrets.json")
 
     @classmethod
-    def save_secret(cls, key_name: str, secret_val: str) -> bool:
-        """Lưu khóa bí mật vào OS Keyring hoặc file ẩn an toàn."""
-        secret_val = (secret_val or "").strip()
-        saved_keyring = False
+    def _is_usable_keyring(cls) -> bool:
+        """Kiểm tra hệ thống có backend Keyring thực sự an toàn hay không (tránh PlaintextKeyring làm fallback chính)."""
+        if not HAS_KEYRING:
+            return False
+        try:
+            kr = keyring.get_keyring()
+            cls_name = type(kr).__name__
+            if cls_name == "ChainerBackend" and hasattr(kr, "backends"):
+                # Chấp nhận nếu ít nhất một backend không phải Plaintext/Null khả dụng
+                return any(
+                    type(b).__name__ not in ("PlaintextKeyring", "NullKeyring")
+                    and getattr(b, "priority", 0) >= 1
+                    for b in kr.backends
+                )
+            return cls_name not in ("PlaintextKeyring", "NullKeyring")
+        except Exception:
+            return False
 
-        # 1. Thử lưu vào OS Keyring
+    @classmethod
+    def save_secret(cls, key_name: str, secret_val: str) -> bool:
+        """Lưu khóa bí mật vào OS Keyring; chỉ dùng file user-dir chmod 600 nếu OS Keyring không khả dụng."""
+        secret_val = (secret_val or "").strip()
+
+        # 1. Ưu tiên lưu trực tiếp vào OS Keyring
         if HAS_KEYRING:
             try:
                 if secret_val:
@@ -47,11 +65,15 @@ class SecretManager:
                         keyring.delete_password(cls.SERVICE_NAME, key_name)
                     except Exception:
                         pass
-                saved_keyring = True
-            except Exception as e:
-                logger.debug(f"[SecretManager] Keyring không khả dụng ({e}), dùng fallback file.")
 
-        # 2. Luôn đồng bộ vào file fallback an toàn (.secrets.json chmod 600)
+                # Nếu OS Keyring hoạt động, xóa key khỏi file fallback plaintext nếu trước đây từng tồn tại
+                if cls._is_usable_keyring():
+                    cls._remove_from_fallback_file(key_name)
+                    return True
+            except Exception as e:
+                logger.debug(f"[SecretManager] Keyring không khả dụng ({e}), chuyển fallback user-dir.")
+
+        # 2. Fallback an toàn tại thư mục cấu hình OS của user (chmod 600, ngoài app/)
         fallback_file = cls._get_fallback_file()
         data = {}
         if os.path.exists(fallback_file):
@@ -67,6 +89,10 @@ class SecretManager:
             data.pop(key_name, None)
 
         try:
+            if not data:
+                if os.path.exists(fallback_file):
+                    os.remove(fallback_file)
+                return True
             with open(fallback_file, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
             try:
@@ -76,11 +102,33 @@ class SecretManager:
             return True
         except Exception as e:
             logger.error(f"[SecretManager] Không thể ghi fallback file: {e}")
-            return saved_keyring
+            return False
+
+    @classmethod
+    def _remove_from_fallback_file(cls, key_name: str) -> None:
+        fallback_file = cls._get_fallback_file()
+        if not os.path.exists(fallback_file):
+            return
+        try:
+            with open(fallback_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and key_name in data:
+                data.pop(key_name, None)
+                if not data:
+                    os.remove(fallback_file)
+                else:
+                    with open(fallback_file, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=2, ensure_ascii=False)
+                    try:
+                        os.chmod(fallback_file, 0o600)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
     @classmethod
     def get_secret(cls, key_name: str) -> str:
-        """Đọc khóa bí mật: Ưu tiên Keyring -> Fallback File -> Biến môi trường."""
+        """Đọc khóa bí mật từ OS Keyring (hoặc fallback file user-dir). KHÔNG đọc biến môi trường."""
         # 1. Đọc từ OS Keyring
         if HAS_KEYRING:
             try:
@@ -90,7 +138,7 @@ class SecretManager:
             except Exception:
                 pass
 
-        # 2. Đọc từ Fallback File
+        # 2. Đọc từ file fallback user-dir (nếu có)
         fallback_file = cls._get_fallback_file()
         if os.path.exists(fallback_file):
             try:
@@ -102,22 +150,8 @@ class SecretManager:
             except Exception:
                 pass
 
-        # 3. Fallback biến môi trường nếu có
-        env_map = {
-            "azure_api_key": "AZURE_TRANSLATOR_KEY",
-            "deepl_api_key": "DEEPL_API_KEY",
-            "libre_api_key": "LIBRETRANSLATE_API_KEY",
-            "hf_token": "HF_TOKEN"
-        }
-        env_var = env_map.get(key_name, "")
-        if env_var:
-            val = os.getenv(env_var, "")
-            if val:
-                return val.strip()
-
         return ""
 
     @classmethod
     def delete_secret(cls, key_name: str) -> bool:
         return cls.save_secret(key_name, "")
-

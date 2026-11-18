@@ -29,6 +29,7 @@ class ASREngineFactory:
         return {
             "auto": "Tự động (Tối ưu theo ngôn ngữ)",
             "sherpa_zipformer": "Sherpa Zipformer (Tiếng Việt - Chống nhiễu)",
+            "sherpa_zipformer_en": "Sherpa Zipformer (Tiếng Anh - Chống nhiễu)",
             "sherpa_sensevoice": "Sherpa SenseVoice (Đa ngôn ngữ - Siêu nhanh)",
             "faster_whisper": "Faster-Whisper (OpenAI Whisper int8)",
             "funasr_onnx": "FunASR-ONNX (SenseVoice Alibaba)",
@@ -45,7 +46,7 @@ class ASREngineFactory:
     ) -> BaseASREngine:
         """
         Khởi tạo hoặc lấy Engine từ cache phù hợp với cấu hình:
-        - engine_name: "auto" | "sherpa_zipformer" | "sherpa_sensevoice" | "faster_whisper" | "funasr_onnx"
+        - engine_name: "auto" | "sherpa_zipformer" | "sherpa_zipformer_en" | "sherpa_sensevoice" | "faster_whisper" | "funasr_onnx"
         - src_lang: "vi" | "en" | "zh" | "ja" ...
         """
         target_engine_key = cls._resolve_engine_key(engine_name, src_lang)
@@ -73,15 +74,23 @@ class ASREngineFactory:
 
     @classmethod
     def _resolve_engine_key(cls, engine_name: str, src_lang: str) -> str:
-        if engine_name and engine_name != "auto":
-            return engine_name
+        lang = (src_lang or "vi").lower().strip()
+        if not engine_name or engine_name == "auto":
+            # Chiến lược Auto:
+            # Tiếng Việt -> Sherpa Zipformer Tiếng Việt
+            if lang == "vi":
+                return "sherpa_zipformer"
+            # Tiếng Anh -> Sherpa Zipformer Tiếng Anh chuyên biệt
+            if lang == "en":
+                return "sherpa_zipformer_en"
+            # Đa ngôn ngữ (zh, ja, ko) -> Sherpa SenseVoice
+            return "sherpa_sensevoice"
 
-        # Chiến lược Auto:
-        # Tiếng Việt -> Sherpa Zipformer RNN-T chống nhiễu
-        if src_lang == "vi":
+        if engine_name == "sherpa_zipformer" and lang == "en":
+            return "sherpa_zipformer_en"
+        if engine_name == "sherpa_zipformer_en" and lang == "vi":
             return "sherpa_zipformer"
-        # Đa ngôn ngữ (en, zh, ja, ko) -> Sherpa SenseVoice
-        return "sherpa_sensevoice"
+        return engine_name
 
     @classmethod
     def _instantiate_engine(
@@ -93,8 +102,16 @@ class ASREngineFactory:
     ) -> BaseASREngine:
         if engine_key == "sherpa_zipformer":
             return SherpaZipformerEngine(
-                model_dir=get_sherpa_zipformer_dir(),
-                num_threads=num_threads
+                model_dir=get_sherpa_zipformer_dir("vi"),
+                num_threads=num_threads,
+                language="vi"
+            )
+
+        elif engine_key == "sherpa_zipformer_en":
+            return SherpaZipformerEngine(
+                model_dir=get_sherpa_zipformer_dir("en"),
+                num_threads=num_threads,
+                language="en"
             )
 
         elif engine_key == "sherpa_sensevoice":
@@ -119,10 +136,12 @@ class ASREngineFactory:
             )
 
         else:
-            # Mặc định về Sherpa Zipformer
+            # Mặc định về Sherpa Zipformer theo ngôn ngữ nguồn
+            is_en = (src_lang or "").lower().startswith("en")
             return SherpaZipformerEngine(
-                model_dir=get_sherpa_zipformer_dir(),
-                num_threads=num_threads
+                model_dir=get_sherpa_zipformer_dir("en" if is_en else "vi"),
+                num_threads=num_threads,
+                language="en" if is_en else "vi"
             )
 
     @classmethod
@@ -134,7 +153,10 @@ class ASREngineFactory:
         num_threads: int
     ) -> Optional[BaseASREngine]:
         """Thử lần lượt các engine dự phòng."""
-        chain = ["sherpa_zipformer", "sherpa_sensevoice", "faster_whisper"]
+        if (src_lang or "").lower().startswith("en"):
+            chain = ["sherpa_zipformer_en", "sherpa_sensevoice", "faster_whisper", "sherpa_zipformer"]
+        else:
+            chain = ["sherpa_zipformer", "sherpa_sensevoice", "faster_whisper", "sherpa_zipformer_en"]
         if failed_key in chain:
             chain.remove(failed_key)
 

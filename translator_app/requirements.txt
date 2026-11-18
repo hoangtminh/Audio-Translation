@@ -11,14 +11,17 @@ soundfile>=0.12.1
 
 # AI / ASR / Translation / TTS
 sherpa-onnx>=2.0.1
+onnx>=1.16.0
 onnxruntime>=1.17.0
 funasr-onnx>=0.4.0
 faster-whisper>=1.0.0
 ctranslate2>=4.0.0
 requests>=2.31.0
 deep-translator>=1.11.4
-edge-tts>=6.1.10
+edge-tts>=7.3.1
 gTTS>=2.5.0
+piper-tts>=1.8.0
+kokoro-onnx>=0.4.7
 python-dotenv>=1.0.0
 
 # Packaging & Deployment
