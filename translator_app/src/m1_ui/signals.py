@@ -27,4 +27,6 @@ class PipelineSignals(QObject):
     partial_transcript_signal = Signal(str, str)  # (stage, preview_text)
     status_signal = Signal(str, str)            # (status_text, state_class)
     error_signal = Signal(str)                  # (error_message)
+    summary_signal = Signal(str, dict)          # (summary_text, metadata)
+    summary_status_signal = Signal(str, str)    # (status_text, state_type)
 

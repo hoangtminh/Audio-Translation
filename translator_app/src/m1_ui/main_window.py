@@ -64,6 +64,7 @@ from src.m1_ui.dialogs import (
 from src.m1_ui.components import (
     HeaderBar,
     TranscriptPanel,
+    SummaryPanel,
     SettingsPanel,
     TelemetryFooter,
     FloatingMiniWindow,
@@ -128,6 +129,13 @@ if PYQT6_AVAILABLE:
             self.signals.partial_transcript_signal.connect(self._on_coord_partial_transcript)
             self.signals.status_signal.connect(self._on_coord_status)
             self.signals.error_signal.connect(self._on_coord_error)
+            self.signals.summary_signal.connect(self._on_coord_summary)
+            self.signals.summary_status_signal.connect(self._on_coord_summary_status)
+
+            self.summary_timer = QTimer(self)
+            interval_sec = max(30, min(45, int(getattr(self.coordinator.config, "summary_interval_sec", 35))))
+            self.summary_timer.setInterval(interval_sec * 1000)
+            self.summary_timer.timeout.connect(self._on_summary_timer_tick)
 
             self._init_components()
             self._bind_signals()
@@ -190,6 +198,12 @@ if PYQT6_AVAILABLE:
             # =================================================================
             self.transcript_panel = TranscriptPanel(parent=self.home_interface)
             main_vbox.addWidget(self.transcript_panel, stretch=1)
+
+            # =================================================================
+            # 3.5. TÓM TẮT HỘI THOẠI ĐỊNH KỲ (GEMINI AI)
+            # =================================================================
+            self.summary_panel = SummaryPanel(parent=self.home_interface)
+            main_vbox.addWidget(self.summary_panel, stretch=0)
 
             # =================================================================
             # 4. FOOTER TELEMETRY GỌN GÀNG Ở ĐÁY
@@ -287,6 +301,7 @@ if PYQT6_AVAILABLE:
                 self.transcript_panel.btn_play_tts.clicked.connect(self._play_current_tts)
             if hasattr(self.settings_panel, "btn_test_voice"):
                 self.settings_panel.btn_test_voice.clicked.connect(self._play_test_voice)
+            self.summary_panel.summarize_now_clicked.connect(self._summarize_now)
 
             # Phím tắt thao tác nhanh
             try:
@@ -306,6 +321,8 @@ if PYQT6_AVAILABLE:
             self.coordinator.on_partial_transcript = lambda stage, txt: self.signals.partial_transcript_signal.emit(stage, txt)
             self.coordinator.on_status = lambda txt, cls: self.signals.status_signal.emit(txt, cls)
             self.coordinator.on_error = lambda msg: self.signals.error_signal.emit(msg)
+            self.coordinator.on_summary = lambda txt, meta: self.signals.summary_signal.emit(txt, meta)
+            self.coordinator.on_summary_status = lambda txt, st: self.signals.summary_status_signal.emit(txt, st)
 
         def _sync_recorder_state(self, state: str):
             self.settings_panel.set_recorder_state(state)
@@ -342,6 +359,8 @@ if PYQT6_AVAILABLE:
                 self.is_streaming = True
                 self.is_paused = False
                 self._sync_recorder_state("recording")
+                if getattr(self.coordinator.config, "enable_auto_summary", True):
+                    self.summary_timer.start()
 
                 if self.is_muted:
                     self._sync_status("Đã tắt Mic (Muted)", "muted")
@@ -363,6 +382,7 @@ if PYQT6_AVAILABLE:
 
             self.coordinator.pause_pipeline()
             self.is_paused = True
+            self.summary_timer.stop()
             self._sync_recorder_state("paused")
 
             if self.is_muted:
@@ -378,6 +398,8 @@ if PYQT6_AVAILABLE:
 
             self.coordinator.resume_pipeline()
             self.is_paused = False
+            if getattr(self.coordinator.config, "enable_auto_summary", True):
+                self.summary_timer.start()
             self._sync_recorder_state("recording")
 
             if self.is_muted:
@@ -393,6 +415,7 @@ if PYQT6_AVAILABLE:
 
             self.is_streaming = False
             self.is_paused = False
+            self.summary_timer.stop()
             self._sync_recorder_state("idle")
 
             try:
@@ -448,10 +471,13 @@ if PYQT6_AVAILABLE:
         def _clear_transcripts(self):
             """Xóa trắng nội dung nhận dạng và dịch thuật khi người dùng chủ động yêu cầu."""
             self.transcript_panel.clear()
+            self.summary_panel.clear()
+            if hasattr(self.coordinator, "summary_manager"):
+                self.coordinator.summary_manager.reset()
             self.mini_window.clear_translations()
             self.footer_bar.clear()
             self._clear_alert()
-            self._notify("Đã xóa nội dung văn bản gốc và bản dịch.")
+            self._notify("Đã xóa nội dung văn bản gốc, bản dịch và tóm tắt.")
 
         def _swap_languages(self):
             """Đảo chiều ngôn ngữ nguồn và đích."""
@@ -530,6 +556,7 @@ if PYQT6_AVAILABLE:
             """Xuất lịch sử phiên dịch ra file text."""
             asr_text = self.transcript_panel.get_asr_text() if hasattr(self.transcript_panel, "get_asr_text") else self.transcript_panel.txt_asr.toPlainText().strip()
             tts_text = self.transcript_panel.get_tts_text() if hasattr(self.transcript_panel, "get_tts_text") else self.transcript_panel.txt_tts.toPlainText().strip()
+            summary_text = self.summary_panel.get_summary_text() if hasattr(self, "summary_panel") else ""
             src_badge = self.transcript_panel.badge_src_lang.text()
             tgt_badge = self.transcript_panel.badge_tgt_lang.text()
             timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -540,7 +567,8 @@ if PYQT6_AVAILABLE:
                 f"Ngôn ngữ: {src_badge} ➔ {tgt_badge}\n"
                 f"--------------------------------------------------\n"
                 f"[VĂN BẢN GỐC (ASR)]:\n{asr_text if asr_text else '(Trống)'}\n\n"
-                f"[BẢN DỊCH PHÁT SANG MIC ẢO (TTS)]:\n{tts_text if tts_text else '(Trống)'}\n"
+                f"[BẢN DỊCH PHÁT SANG MIC ẢO (TTS)]:\n{tts_text if tts_text else '(Trống)'}\n\n"
+                f"[TÓM TẮT HỘI THOẠI (GEMINI)]:\n{summary_text if summary_text else '(Trống)'}\n"
                 f"==================================================\n"
             )
 
@@ -573,10 +601,31 @@ if PYQT6_AVAILABLE:
                     self.coordinator.capture.echo_canceller.enabled = aec_enabled
                 if aec_enabled and hasattr(self.coordinator, "virtual_audio") and hasattr(self.coordinator.virtual_audio, "ensure_pipewire_echo_cancel"):
                     self.coordinator.virtual_audio.ensure_pipewire_echo_cancel()
+                summary_enabled = bool(getattr(self.coordinator.config, "enable_auto_summary", True))
+                interval_sec = max(30, min(45, int(getattr(self.coordinator.config, "summary_interval_sec", 35))))
+                if hasattr(self.coordinator, "summary_manager"):
+                    self.coordinator.summary_manager.enabled = summary_enabled
+                    self.coordinator.summary_manager.set_interval(interval_sec)
+                self.summary_timer.setInterval(interval_sec * 1000)
+                if self.is_streaming and not self.is_paused:
+                    if summary_enabled:
+                        self.summary_timer.start()
+                    else:
+                        self.summary_timer.stop()
                 self._notify("Đã lưu cài đặt ứng dụng.", "success")
 
         def _on_cloud_credentials_saved(self, creds: dict):
             """Cập nhật thông tin xác thực đám mây vào Coordinator."""
+            eleven_key = creds.get("elevenlabs_key", "")
+            self.coordinator.config.elevenlabs_key = eleven_key
+            if hasattr(self.coordinator, "tts") and hasattr(self.coordinator.tts, "manager"):
+                mgr = self.coordinator.tts.manager
+                if hasattr(mgr, "elevenlabs_engine"):
+                    mgr.elevenlabs_engine._explicit_key = eleven_key or None
+            gemini_key = creds.get("gemini_api_key", "")
+            self.coordinator.config.gemini_api_key = gemini_key
+            if hasattr(self.coordinator, "summary_manager"):
+                self.coordinator.summary_manager.set_api_key(gemini_key)
             self.coordinator.update_config(deepl_key=creds.get("deepl_key"))
             self._notify("Đã lưu cấu hình API Đám Mây vào OS Keyring.", "success")
 
@@ -662,6 +711,7 @@ if PYQT6_AVAILABLE:
             self.settings_panel.set_theme(self.current_theme)
             self.header_bar.set_theme(self.current_theme)
             self.transcript_panel.set_theme(self.current_theme)
+            self.summary_panel.set_theme(self.current_theme)
             self.footer_bar.set_theme(self.current_theme)
             self.mini_window.set_theme(self.current_theme)
 
@@ -745,6 +795,26 @@ if PYQT6_AVAILABLE:
 
         def _on_coord_error(self, err_msg: str):
             self._sync_alert(err_msg, "error")
+
+        def _on_summary_timer_tick(self):
+            """Chạy mỗi 30-45s để tóm tắt nếu có câu thoại mới, tự ngắt khi im lặng."""
+            if not self.is_streaming or self.is_paused:
+                return
+            if hasattr(self.coordinator, "summary_manager"):
+                self.coordinator.summary_manager.tick(force=False, async_mode=True)
+
+        def _summarize_now(self):
+            """Kích hoạt tóm tắt thủ công ngay lập tức cho các câu thoại chờ."""
+            if hasattr(self.coordinator, "summary_manager"):
+                triggered = self.coordinator.summary_manager.tick(force=True, async_mode=True)
+                if not triggered and not self.coordinator.summary_manager.has_pending_utterances():
+                    self._notify("Chưa có câu thoại mới để tóm tắt.", "warning")
+
+        def _on_coord_summary(self, summary_text: str, meta: dict):
+            self.summary_panel.set_summary(summary_text, meta)
+
+        def _on_coord_summary_status(self, status_text: str, state_type: str):
+            self.summary_panel.set_status(status_text, state_type)
 
         # =====================================================================
         # CHẾ ĐỘ CỬA SỔ THU GỌN NỔI (FLOATING MINI WINDOW) KHI THU NHỎ

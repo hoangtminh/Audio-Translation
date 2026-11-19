@@ -26,6 +26,11 @@ try:
 except Exception:
     pass
 
+try:
+    binaries += collect_dynamic_libs('bergamot')
+except Exception:
+    pass
+
 # Đóng gói tài nguyên tĩnh & mô hình offline
 datas = [
     ('assets/icons', 'assets/icons'),
@@ -50,6 +55,12 @@ if os.path.isfile('assets/tts_catalog.json'):
 
 if os.path.isdir('assets/models/tts'):
     datas.append(('assets/models/tts', 'assets/models/tts'))
+
+if os.path.isdir('assets/models/mt'):
+    datas.append(('assets/models/mt', 'assets/models/mt'))
+
+if os.path.isdir('assets/models/translation'):
+    datas.append(('assets/models/translation', 'assets/models/translation'))
 
 try:
     datas += collect_data_files('faster_whisper')
@@ -112,15 +123,19 @@ a = Analysis(
         'src.m4_asr.whisper_engine',
         'src.m4_asr.whisper_asr',
         'argostranslate',
+        'sentencepiece',
         'deep_translator',
         'requests',
         'src.m5_mt',
         'src.m5_mt.translator',
+        'src.m5_mt.marian_ct2_engine',
+        'src.m5_mt.bergamot_engine',
         'src.m5_mt.argos_engine',
-        'src.m5_mt.azure_engine',
         'src.m5_mt.google_api_engine',
         'src.m5_mt.deepl_engine',
         'src.m5_mt.nllb_engine',
+        'src.m5_mt.m2m100_engine',
+        'src.m5_mt.downloader_worker',
         'piper',
         'piper.config',
         'piper.voice',

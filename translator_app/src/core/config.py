@@ -23,6 +23,7 @@ logger = logging.getLogger("AppConfig")
 class DefaultEndpoints:
     """Các URL tĩnh công khai chuẩn hóa theo nhà cung cấp dịch vụ."""
     DEEPL_FREE: str = "https://api-free.deepl.com/v2"
+    GEMINI_API_BASE: str = "https://generativelanguage.googleapis.com/v1beta"
 
 
 @dataclass
@@ -42,12 +43,17 @@ class AudioConfig:
 @dataclass
 class VADConfig:
     silence_threshold: float = 0.04    # Ngưỡng năng lượng RMS
-    silence_frames_limit: int = 17     # Số frame im lặng liên tiếp (~500ms tại 30ms/frame) để chốt đoạn ngắt quãng
+    silence_frames_limit: int = 17     # Ngưỡng dự phòng khi tắt dynamic_hangover (~510ms)
     min_speech_frames: int = 8         # Tối thiểu ~240ms để lọc bỏ tiếng quạt/thở
-    max_segment_seconds: float = 5.0   # Tách câu dài thành các đoạn PCM vừa đủ khoảng 1-2s để giảm độ trễ
-    min_chunk_duration: float = 1.0    # Ngưỡng thời lượng tối thiểu (1.0s) trước khi cho phép ngắt vi mô
-    micropause_frames_limit: int = 10   # Số frame ngắt nhẹ (~120ms) trong dải [1.0s - 2.0s] để tách tự nhiên
+    max_segment_seconds: float = 9.0   # Ngưỡng trần (8-10s) kích hoạt Soft-split
+    min_chunk_duration: float = 1.0    # Ngưỡng thời lượng tối thiểu khi dùng chế độ tĩnh
+    micropause_frames_limit: int = 10  # Ngưỡng ngắt vi mô khi dùng chế độ tĩnh
     pre_speech_frames: int = 10        # Số frame đệm trước (~300ms) chống nuốt 1-2 từ đầu câu
+    dynamic_hangover: bool = True      # Co giãn ngưỡng chờ im lặng động theo thời lượng câu
+    hangover_early_ms: int = 700       # Đầu câu (0 - 3s): 650 - 750ms
+    hangover_mid_ms: int = 400         # Giữa câu (3 - 6s): 350 - 450ms
+    hangover_ceil_ms: int = 180        # Chạm trần (6 - 8s): 150 - 200ms
+    soft_split_window_sec: float = 2.0 # Cửa sổ quét cực tiểu RMS trong 1.5 - 2.4s cuối
 
 
 @dataclass
@@ -178,8 +184,11 @@ class LanguageVoiceConfig:
     # 2. Ánh xạ các ngôn ngữ được hỗ trợ theo từng mô hình dịch thuật (MT - Module M5)
     MT_MODEL_LANGUAGES: Dict[str, List[str]] = field(default_factory=lambda: {
         "auto": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "argos": ["vi", "en", "fr", "de", "es", "ru", "ja", "zh", "ko"],
+        "marian_ct2": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "bergamot": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "argos": ["vi", "en", "fr", "de", "es", "ja", "zh", "ko"],
         "nllb": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "m2m100": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
         "deepl": list(DEEPL_ALL_LANGUAGES),
         "google_api": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
     })
@@ -198,8 +207,11 @@ class LanguageVoiceConfig:
     MODEL_SUPPORTED_LANGUAGES: Dict[str, List[str]] = field(default_factory=lambda: {
         # MT Engines
         "auto": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "argos": ["vi", "en", "fr", "de", "es", "ru", "ja", "zh", "ko"],
+        "marian_ct2": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "bergamot": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "argos": ["vi", "en", "fr", "de", "es", "ja", "zh", "ko"],
         "nllb": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "m2m100": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
         "deepl": list(DEEPL_ALL_LANGUAGES),
         "google_api": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
         # ASR Engines
@@ -217,14 +229,34 @@ class LanguageVoiceConfig:
         "google_tts": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
         "piper": ["vi", "en"],
         "sherpa": ["vi", "en"],
-        "kokoro": ["ja", "en"],
+        "kokoro": ["en", "ja", "zh", "fr", "es"],
         "edge_tts": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+    })
+
+    ASR_MODEL_LABELS: Dict[str, str] = field(default_factory=lambda: {
+        "auto": "Tự động (Tối ưu theo ngôn ngữ)",
+        "sherpa_zipformer": "Sherpa Zipformer (Tiếng Việt)",
+        "sherpa_zipformer_en": "Sherpa Zipformer (Tiếng Anh)",
+        "sherpa_sensevoice": "Sherpa SenseVoice (Đa ngữ)",
+        "faster_whisper": "Faster-Whisper (OpenAI Whisper)",
+        "funasr_onnx": "FunASR-ONNX (SenseVoice Alibaba)",
+    })
+
+    MT_MODEL_LABELS: Dict[str, str] = field(default_factory=lambda: {
+        "auto": "Tự động (Cache ➔ Offline ➔ Cloud)",
+        "marian_ct2": "MarianMT / OPUS-MT (CT2 INT8 Offline)",
+        "bergamot": "Project Bergamot (intgemm8 Offline)",
+        "argos": "Argos Translate (Offline đa cặp)",
+        "nllb": "NLLB-200 INT8 (Offline 200+ ngôn ngữ)",
+        "m2m100": "M2M-100 418M (Offline 100+ ngôn ngữ)",
+        "deepl": "DeepL Translator (Cloud Free)",
+        "google_api": "Google Translate API (Online)",
     })
 
     # Nhãn hiển thị mô hình TTS
     TTS_MODEL_LABELS: Dict[str, str] = field(default_factory=lambda: {
         "auto": "Tự động (Offline-First ➔ Cloud)",
-        "elevenlabs": "ElevenLabs (Multilingual v2 Cloud)",
+        "elevenlabs": "ElevenLabs (Flash v2.5 Cloud)",
         "google_tts": "Google Cloud TTS (Neural2 / Chirp3)",
         "piper": "Piper TTS (Offline ONNX)",
         "sherpa": "Sherpa-ONNX (Offline C++)",
@@ -237,81 +269,68 @@ class LanguageVoiceConfig:
         "vi": [
             {"id": "vi_VN-vais1000-medium", "name": "Tiếng Việt - Nữ VAIS (Piper / Sherpa Offline)", "gender": "Female", "engine": "piper"},
             {"id": "vi_VN-25hours_single-low", "name": "Tiếng Việt - Nữ 25Hours (Piper Offline)", "gender": "Female", "engine": "piper"},
-            {"id": "eleven_george", "name": "ElevenLabs - George (Nam truyền cảm)", "gender": "Male", "engine": "elevenlabs"},
-            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Nữ ngọt ngào)", "gender": "Female", "engine": "elevenlabs"},
-            {"id": "eleven_lily", "name": "ElevenLabs - Lily (Nữ tự nhiên)", "gender": "Female", "engine": "elevenlabs"},
-            {"id": "eleven_daniel", "name": "ElevenLabs - Daniel (Nam phát thanh)", "gender": "Male", "engine": "elevenlabs"},
-            {"id": "vi-VN-Neural2-A", "name": "Google Neural - Nữ tự nhiên (Neural2-A)", "gender": "Female", "engine": "google_tts"},
-            {"id": "vi-VN-Neural2-D", "name": "Google Neural - Nam ấm áp (Neural2-D)", "gender": "Male", "engine": "google_tts"},
-            {"id": "vi-VN-Chirp3-HD-Achernar", "name": "Google Chirp3-HD - Nữ biểu cảm (Achernar)", "gender": "Female", "engine": "google_tts"},
-            {"id": "vi-VN-HoaiMyNeural", "name": "Neural - Nữ truyền cảm (Hoài My)", "gender": "Female", "engine": "edge_tts"},
-            {"id": "vi-VN-NamMinhNeural", "name": "Neural - Nam ấm áp (Nam Minh)", "gender": "Male", "engine": "edge_tts"}
+            {"id": "eleven_sarah", "name": "ElevenLabs - Sarah (Nữ ấm áp, ngắt nhịp rõ)", "gender": "Female", "engine": "elevenlabs"},
+            {"id": "eleven_liam", "name": "ElevenLabs - Liam (Nam sáng giọng, rõ chữ)", "gender": "Male", "engine": "elevenlabs"},
+            {"id": "vi-VN-Neural2-A", "name": "Google Neural2 - Nữ miền Bắc chuẩn (Neural2-A)", "gender": "Female", "engine": "google_tts"},
+            {"id": "vi-VN-HoaiMyNeural", "name": "Edge-TTS - Hoài My (Nữ chuẩn, dễ nghe)", "gender": "Female", "engine": "edge_tts"}
         ],
         "en": [
+            {"id": "af_bella", "name": "English - Bella (Kokoro Offline)", "gender": "Female", "engine": "kokoro"},
+            {"id": "af_heart", "name": "English - Heart (Kokoro Offline)", "gender": "Female", "engine": "kokoro"},
+            {"id": "am_adam", "name": "English - Adam (Kokoro Offline)", "gender": "Male", "engine": "kokoro"},
+            {"id": "bf_emma", "name": "English UK - Emma (Kokoro Offline)", "gender": "Female", "engine": "kokoro"},
             {"id": "en_US-lessac-medium", "name": "English - Female Lessac (Piper / Sherpa Offline)", "gender": "Female", "engine": "piper"},
-            {"id": "eleven_george", "name": "ElevenLabs - George (Male Warm)", "gender": "Male", "engine": "elevenlabs"},
-            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Female Expressive)", "gender": "Female", "engine": "elevenlabs"},
-            {"id": "eleven_lily", "name": "ElevenLabs - Lily (Female Natural)", "gender": "Female", "engine": "elevenlabs"},
-            {"id": "eleven_brian", "name": "ElevenLabs - Brian (Male Deep)", "gender": "Male", "engine": "elevenlabs"},
-            {"id": "en-US-Neural2-F", "name": "Google Neural - Female Natural (Neural2-F)", "gender": "Female", "engine": "google_tts"},
-            {"id": "en-US-Neural2-D", "name": "Google Neural - Male Warm (Neural2-D)", "gender": "Male", "engine": "google_tts"},
-            {"id": "en-US-Studio-O", "name": "Google Studio - Premium Female (Studio-O)", "gender": "Female", "engine": "google_tts"},
-            {"id": "en-US-JennyNeural", "name": "Neural - Nữ tự nhiên (Jenny Multilingual)", "gender": "Female", "engine": "edge_tts"},
-            {"id": "en-US-GuyNeural", "name": "Neural - Nam trầm ấm (Guy Neural)", "gender": "Male", "engine": "edge_tts"},
-            {"id": "en-US-AriaNeural", "name": "Neural - Nữ truyền cảm (Aria Neural)", "gender": "Female", "engine": "edge_tts"}
+            {"id": "eleven_jessica", "name": "ElevenLabs - Jessica (Nữ tươi tắn Anh-Mỹ)", "gender": "Female", "engine": "elevenlabs"},
+            {"id": "eleven_liam", "name": "ElevenLabs - Liam (Nam rõ ràng Anh-Mỹ)", "gender": "Male", "engine": "elevenlabs"},
+            {"id": "en-US-Neural2-F", "name": "Google Neural2 - US Female (Neural2-F)", "gender": "Female", "engine": "google_tts"},
+            {"id": "en-US-AriaNeural", "name": "Edge-TTS - Aria (US Nữ hội thoại)", "gender": "Female", "engine": "edge_tts"}
         ],
         "ja": [
             {"id": "ja_JP-kokoro-yuki", "name": "Japanese - Yuki (Kokoro Offline)", "gender": "Female", "engine": "kokoro"},
-            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Nữ biểu cảm)", "gender": "Female", "engine": "elevenlabs"},
-            {"id": "eleven_george", "name": "ElevenLabs - George (Nam truyền cảm)", "gender": "Male", "engine": "elevenlabs"},
-            {"id": "ja-JP-Neural2-B", "name": "Google Neural - Nữ tự nhiên (Neural2-B)", "gender": "Female", "engine": "google_tts"},
-            {"id": "ja-JP-Neural2-C", "name": "Google Neural - Nam chuẩn (Neural2-C)", "gender": "Male", "engine": "google_tts"},
-            {"id": "ja-JP-NanamiNeural", "name": "Neural - Nữ tự nhiên (Nanami Neural)", "gender": "Female", "engine": "edge_tts"},
-            {"id": "ja-JP-KeitaNeural", "name": "Neural - Nam tự nhiên (Keita Neural)", "gender": "Male", "engine": "edge_tts"}
+            {"id": "jm_kumo", "name": "Japanese - Kumo (Kokoro Offline)", "gender": "Male", "engine": "kokoro"},
+            {"id": "eleven_jessica", "name": "ElevenLabs - Jessica (Nữ nhẹ nhàng, mượt mà)", "gender": "Female", "engine": "elevenlabs"},
+            {"id": "eleven_eric", "name": "ElevenLabs - Eric (Nam trầm vừa, phát âm êm)", "gender": "Male", "engine": "elevenlabs"},
+            {"id": "ja-JP-Neural2-B", "name": "Google Neural2 - Nữ sáng mượt (Neural2-B)", "gender": "Female", "engine": "google_tts"},
+            {"id": "ja-JP-NanamiNeural", "name": "Edge-TTS - Nanami (Nữ mượt mà)", "gender": "Female", "engine": "edge_tts"}
         ],
         "zh": [
-            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Nữ ngọt ngào)", "gender": "Female", "engine": "elevenlabs"},
-            {"id": "eleven_george", "name": "ElevenLabs - George (Nam truyền cảm)", "gender": "Male", "engine": "elevenlabs"},
-            {"id": "cmn-CN-Wavenet-A", "name": "Google WaveNet - Nữ tự nhiên (WaveNet-A)", "gender": "Female", "engine": "google_tts"},
-            {"id": "cmn-CN-Wavenet-B", "name": "Google WaveNet - Nam chuẩn (WaveNet-B)", "gender": "Male", "engine": "google_tts"},
-            {"id": "zh-CN-XiaoxiaoNeural", "name": "Neural - Nữ ấm áp (Xiaoxiao Neural)", "gender": "Female", "engine": "edge_tts"},
-            {"id": "zh-CN-YunxiNeural", "name": "Neural - Nam tự nhiên (Yunxi Neural)", "gender": "Male", "engine": "edge_tts"}
+            {"id": "zf_xiaoxiao", "name": "Chinese - Xiaoxiao (Kokoro Offline)", "gender": "Female", "engine": "kokoro"},
+            {"id": "zm_yunxi", "name": "Chinese - Yunxi (Kokoro Offline)", "gender": "Male", "engine": "kokoro"},
+            {"id": "eleven_laura", "name": "ElevenLabs - Laura (Nữ sắc nét chuẩn phổ thông)", "gender": "Female", "engine": "elevenlabs"},
+            {"id": "eleven_eric", "name": "ElevenLabs - Eric (Nam điềm đạm, tròn chữ)", "gender": "Male", "engine": "elevenlabs"},
+            {"id": "cmn-CN-Wavenet-A", "name": "Google WaveNet - Nữ phổ thông (WaveNet-A)", "gender": "Female", "engine": "google_tts"},
+            {"id": "zh-CN-XiaoxiaoNeural", "name": "Edge-TTS - Xiaoxiao (Nữ truyền cảm)", "gender": "Female", "engine": "edge_tts"}
         ],
         "ko": [
-            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Nữ ngọt ngào)", "gender": "Female", "engine": "elevenlabs"},
-            {"id": "eleven_george", "name": "ElevenLabs - George (Nam ấm áp)", "gender": "Male", "engine": "elevenlabs"},
-            {"id": "ko-KR-Neural2-A", "name": "Google Neural - Nữ chuẩn (Neural2-A)", "gender": "Female", "engine": "google_tts"},
-            {"id": "ko-KR-Neural2-B", "name": "Google Neural - Nữ tự nhiên (Neural2-B)", "gender": "Female", "engine": "google_tts"},
-            {"id": "ko-KR-SunHiNeural", "name": "Neural - Nữ ngọt ngào (SunHi Neural)", "gender": "Female", "engine": "edge_tts"},
-            {"id": "ko-KR-InJoonNeural", "name": "Neural - Nam ấm áp (InJoon Neural)", "gender": "Male", "engine": "edge_tts"}
+            {"id": "eleven_sarah", "name": "ElevenLabs - Sarah (Nữ mềm mại, tự nhiên)", "gender": "Female", "engine": "elevenlabs"},
+            {"id": "eleven_liam", "name": "ElevenLabs - Liam (Nam nhịp điệu rõ ràng)", "gender": "Male", "engine": "elevenlabs"},
+            {"id": "ko-KR-Neural2-A", "name": "Google Neural2 - Nữ Seoul chuẩn (Neural2-A)", "gender": "Female", "engine": "google_tts"},
+            {"id": "ko-KR-SunHiNeural", "name": "Edge-TTS - SunHi (Nữ Seoul tự nhiên)", "gender": "Female", "engine": "edge_tts"}
         ],
         "fr": [
-            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Nữ thanh lịch)", "gender": "Female", "engine": "elevenlabs"},
-            {"id": "eleven_george", "name": "ElevenLabs - George (Nam ấm áp)", "gender": "Male", "engine": "elevenlabs"},
-            {"id": "fr-FR-Neural2-F", "name": "Google Neural - Nữ chuẩn (Neural2-F)", "gender": "Female", "engine": "google_tts"},
-            {"id": "fr-FR-Neural2-G", "name": "Google Neural - Nam thanh lịch (Neural2-G)", "gender": "Male", "engine": "google_tts"},
-            {"id": "fr-FR-DeniseNeural", "name": "Neural - Nữ thanh lịch (Denise Neural)", "gender": "Female", "engine": "edge_tts"},
-            {"id": "fr-FR-HenriNeural", "name": "Neural - Nam truyền cảm (Henri Neural)", "gender": "Male", "engine": "edge_tts"}
+            {"id": "ff_siwis", "name": "French - Siwis (Kokoro Offline)", "gender": "Female", "engine": "kokoro"},
+            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Nữ chuẩn mực, mượt mà)", "gender": "Female", "engine": "elevenlabs"},
+            {"id": "eleven_george", "name": "ElevenLabs - George (Nam trầm ấm, lịch lãm)", "gender": "Male", "engine": "elevenlabs"},
+            {"id": "fr-FR-Neural2-A", "name": "Google Neural2 - Nữ chuẩn (Neural2-A)", "gender": "Female", "engine": "google_tts"},
+            {"id": "fr-FR-DeniseNeural", "name": "Edge-TTS - Denise (Nữ nối âm mượt)", "gender": "Female", "engine": "edge_tts"}
         ],
         "de": [
-            {"id": "eleven_george", "name": "ElevenLabs - George (Nam chuẩn xác)", "gender": "Male", "engine": "elevenlabs"},
-            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Nữ truyền cảm)", "gender": "Female", "engine": "elevenlabs"},
-            {"id": "de-DE-Neural2-G", "name": "Google Neural - Nữ tự nhiên (Neural2-G)", "gender": "Female", "engine": "google_tts"},
-            {"id": "de-DE-Neural2-H", "name": "Google Neural - Nam chuẩn xác (Neural2-H)", "gender": "Male", "engine": "google_tts"},
-            {"id": "de-DE-KatjaNeural", "name": "Neural - Nữ chuẩn xác (Katja Neural)", "gender": "Female", "engine": "edge_tts"},
-            {"id": "de-DE-ConradNeural", "name": "Neural - Nam tự nhiên (Conrad Neural)", "gender": "Male", "engine": "edge_tts"}
+            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Nữ rõ chữ, dứt khoát)", "gender": "Female", "engine": "elevenlabs"},
+            {"id": "eleven_roger", "name": "ElevenLabs - Roger (Nam trầm ấm, điềm tĩnh)", "gender": "Male", "engine": "elevenlabs"},
+            {"id": "de-DE-Neural2-F", "name": "Google Neural2 - Nữ tự nhiên (Neural2-F)", "gender": "Female", "engine": "google_tts"},
+            {"id": "de-DE-KatjaNeural", "name": "Edge-TTS - Katja (Nữ nhả chữ dứt khoát)", "gender": "Female", "engine": "edge_tts"}
         ],
         "es": [
-            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Nữ sinh động)", "gender": "Female", "engine": "elevenlabs"},
-            {"id": "eleven_george", "name": "ElevenLabs - George (Nam lôi cuốn)", "gender": "Male", "engine": "elevenlabs"},
-            {"id": "es-ES-Neural2-A", "name": "Google Neural - Nữ tự nhiên (Neural2-A)", "gender": "Female", "engine": "google_tts"},
-            {"id": "es-ES-Neural2-E", "name": "Google Neural - Nữ lôi cuốn (Neural2-E)", "gender": "Female", "engine": "google_tts"},
-            {"id": "es-ES-ElviraNeural", "name": "Neural - Nữ sinh động (Elvira Neural)", "gender": "Female", "engine": "edge_tts"},
-            {"id": "es-ES-AlvaroNeural", "name": "Neural - Nam lôi cuốn (Alvaro Neural)", "gender": "Male", "engine": "edge_tts"}
+            {"id": "ef_dora", "name": "Spanish - Dora (Kokoro Offline)", "gender": "Female", "engine": "kokoro"},
+            {"id": "em_alex", "name": "Spanish - Alex (Kokoro Offline)", "gender": "Male", "engine": "kokoro"},
+            {"id": "eleven_laura", "name": "ElevenLabs - Laura (Nữ rõ ràng, ổn định)", "gender": "Female", "engine": "elevenlabs"},
+            {"id": "eleven_liam", "name": "ElevenLabs - Liam (Nam năng động, tròn tiếng)", "gender": "Male", "engine": "elevenlabs"},
+            {"id": "es-ES-Neural2-A", "name": "Google Neural2 - Nữ rõ ràng (Neural2-A)", "gender": "Female", "engine": "google_tts"},
+            {"id": "es-ES-ElviraNeural", "name": "Edge-TTS - Elvira (Nữ Tây Ban Nha)", "gender": "Female", "engine": "edge_tts"}
         ],
         "ru": [
-            {"id": "eleven_george", "name": "ElevenLabs - George (Nam rõ ràng)", "gender": "Male", "engine": "elevenlabs"},
-            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Nữ rõ ràng)", "gender": "Female", "engine": "elevenlabs"},
+            {"id": "eleven_liam", "name": "ElevenLabs - Liam (Nam rõ ràng)", "gender": "Male", "engine": "elevenlabs"},
+            {"id": "eleven_sarah", "name": "ElevenLabs - Sarah (Nữ ấm áp)", "gender": "Female", "engine": "elevenlabs"},
             {"id": "ru-RU-Wavenet-A", "name": "Google WaveNet - Nữ chuẩn (WaveNet-A)", "gender": "Female", "engine": "google_tts"},
             {"id": "ru-RU-Wavenet-B", "name": "Google WaveNet - Nam trầm (WaveNet-B)", "gender": "Male", "engine": "google_tts"},
             {"id": "ru-RU-SvetlanaNeural", "name": "Neural - Nữ rõ ràng (Svetlana Neural)", "gender": "Female", "engine": "edge_tts"},
@@ -335,6 +354,25 @@ class LanguageVoiceConfig:
         codes = mapping.get(model_key.lower(), list(self.SUPPORTED_LANGUAGES.keys()))
         return {code: self.LANGUAGE_LABELS.get(code, self.SUPPORTED_LANGUAGES.get(code, code))
                 for code in codes if code in self.SUPPORTED_LANGUAGES}
+
+    def get_supported_asr_models_for_language(self, lang_code: str) -> Dict[str, str]:
+        """Trả về {model_key: nhãn_hiển_thị} các mô hình ASR hỗ trợ ngôn ngữ nguồn này."""
+        code = lang_code.lower().split("-")[0].strip()
+        result = {}
+        for m_key, langs in self.ASR_MODEL_LANGUAGES.items():
+            if code in langs:
+                result[m_key] = self.ASR_MODEL_LABELS.get(m_key, m_key)
+        return result
+
+    def get_supported_mt_models_for_pair(self, src_lang: str, tgt_lang: str) -> Dict[str, str]:
+        """Trả về {model_key: nhãn_hiển_thị} các mô hình dịch hỗ trợ cả ngôn ngữ nguồn và đích."""
+        src = src_lang.lower().split("-")[0].strip()
+        tgt = tgt_lang.lower().split("-")[0].strip()
+        result = {}
+        for m_key, langs in self.MT_MODEL_LANGUAGES.items():
+            if src in langs and tgt in langs:
+                result[m_key] = self.MT_MODEL_LABELS.get(m_key, m_key)
+        return result
 
     def get_supported_tts_models_for_language(self, lang_code: str) -> Dict[str, str]:
         """Trả về {model_key: nhãn_hiển_thị} các mô hình TTS hỗ trợ ngôn ngữ đích này."""
@@ -389,6 +427,10 @@ class AppConfig:
     confirm_before_exit: bool = True
     enable_echo_cancellation: bool = True
     elevenlabs_key: str = ""
+    gemini_api_key: str = ""
+    enable_auto_summary: bool = True
+    summary_interval_sec: int = 35      # Chu kỳ tóm tắt hội thoại (30 - 45 giây)
+    gemini_model: str = "gemini-2.5-flash"
 
     def save_user_settings(self):
         """Lưu các tùy chọn của người dùng vào settings.json và các khóa bí mật vào SecretManager."""
@@ -413,13 +455,20 @@ class AppConfig:
                 "enable_voice_translation": self.enable_voice_translation,
                 "confirm_before_exit": self.confirm_before_exit,
                 "enable_echo_cancellation": self.enable_echo_cancellation,
+                "enable_auto_summary": self.enable_auto_summary,
+                "summary_interval_sec": max(30, min(45, int(self.summary_interval_sec))),
+                "gemini_model": self.gemini_model,
             }
             with open(config_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
 
-            # Lưu các khóa bí mật vào OS Keyring qua SecretManager
-            SecretManager.save_secret("deepl_api_key", self.mt.deepl_key)
-            SecretManager.save_secret("elevenlabs_api_key", self.elevenlabs_key)
+            # Lưu các khóa bí mật vào OS Keyring qua SecretManager (chỉ ghi khi có giá trị, tránh vô tình xóa key)
+            if self.mt.deepl_key:
+                SecretManager.save_secret("deepl_api_key", self.mt.deepl_key)
+            if self.elevenlabs_key:
+                SecretManager.save_secret("elevenlabs_api_key", self.elevenlabs_key)
+            if self.gemini_api_key:
+                SecretManager.save_secret("gemini_api_key", self.gemini_api_key)
             if self.asr.hf_token:
                 SecretManager.save_secret("hf_token", self.asr.hf_token)
         except Exception as e:
@@ -448,6 +497,15 @@ class AppConfig:
                     self.confirm_before_exit = bool(data.get("confirm_before_exit", True))
                 if "enable_echo_cancellation" in data:
                     self.enable_echo_cancellation = bool(data.get("enable_echo_cancellation", True))
+                if "enable_auto_summary" in data:
+                    self.enable_auto_summary = bool(data.get("enable_auto_summary", True))
+                if "summary_interval_sec" in data:
+                    try:
+                        self.summary_interval_sec = max(30, min(45, int(data["summary_interval_sec"])))
+                    except (TypeError, ValueError):
+                        pass
+                if data.get("gemini_model"):
+                    self.gemini_model = str(data["gemini_model"])
 
                 if data.get("asr_engine"):
                     self.asr.engine = data["asr_engine"]
@@ -465,6 +523,9 @@ class AppConfig:
             sec_elevenlabs = SecretManager.get_secret("elevenlabs_api_key")
             if sec_elevenlabs:
                 self.elevenlabs_key = sec_elevenlabs
+            sec_gemini = SecretManager.get_secret("gemini_api_key")
+            if sec_gemini:
+                self.gemini_api_key = sec_gemini
             sec_hf = SecretManager.get_secret("hf_token")
             if sec_hf:
                 self.asr.hf_token = sec_hf

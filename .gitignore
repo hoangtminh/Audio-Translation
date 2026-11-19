@@ -19,3 +19,16 @@ settings.json
 /docs
 /test
 /md
+/report
+# Google Cloud credentials
+*google_credentials.json
+project-*.json
+
+# Runtime cache & large downloadable AI model binaries
+translator_app/data/
+translator_app/assets/models/mt/
+translator_app/assets/models/tts/kokoro-v1.0.onnx
+translator_app/assets/models/tts/voices-v1.0.bin
+translator_app/assets/models/tts/espeak-ng-data/
+*.zip
+*.tar.bz2

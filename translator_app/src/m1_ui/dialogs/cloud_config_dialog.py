@@ -38,6 +38,7 @@ except ImportError:
 from src.m5_mt.deepl_engine import DeepLTranslator
 from src.m6_tts.google_tts_engine import GoogleCloudTTSEngine
 from src.m6_tts.elevenlabs_engine import ElevenLabsTTSEngine
+from src.m9_summary.gemini_summarizer import GeminiSummarizer
 from src.core.secret_manager import SecretManager
 from src.core.config import AppConfig
 from src.m1_ui.styles import get_theme_palette, apply_fluent_theme_overrides
@@ -137,6 +138,10 @@ if PYQT6_AVAILABLE:
             self.tab_elevenlabs = QWidget()
             self._build_elevenlabs_tab(self.tab_elevenlabs)
             self.tabs.addTab(self.tab_elevenlabs, "ElevenLabs")
+
+            self.tab_gemini = QWidget()
+            self._build_gemini_tab(self.tab_gemini)
+            self.tabs.addTab(self.tab_gemini, "Gemini AI")
 
             main_layout.addWidget(self.tabs)
             main_layout.addSpacing(8)
@@ -348,15 +353,77 @@ if PYQT6_AVAILABLE:
                 self.lbl_eleven_status.setText(f"❌ {msg}")
                 self.lbl_eleven_status.setStyleSheet("color: #ef4444;")
 
+        def _build_gemini_tab(self, widget: QWidget):
+            layout = QVBoxLayout(widget)
+            layout.setContentsMargins(10, 10, 10, 10)
+            layout.setSpacing(10)
+
+            lbl_desc = CaptionLabel(
+                "Google Gemini API dùng để tóm tắt các ý chính của cuộc hội thoại mỗi 30-45 giây.\n"
+                "Hệ thống tự động ngắt gọi API khi không có câu thoại mới."
+            )
+            lbl_desc.setWordWrap(True)
+            layout.addWidget(lbl_desc)
+
+            layout.addWidget(BodyLabel("Gemini API Key (Google AI Studio):"))
+            self.txt_gemini_key = PasswordLineEdit()
+            self.txt_gemini_key.setPlaceholderText("AIzaSyxxxxxxxxxxxxxxxxxxxxxxxx...")
+
+            current_gemini = getattr(self.config, "gemini_api_key", "") or SecretManager.get_secret("gemini_api_key")
+            self.txt_gemini_key.setText(current_gemini or "")
+            self.txt_gemini_key.setFixedHeight(34)
+            layout.addWidget(self.txt_gemini_key)
+
+            test_row = QHBoxLayout()
+            self.btn_gemini_test = PushButton(FIF.SEND, "Kiểm tra kết nối Gemini")
+            self.btn_gemini_test.setFixedHeight(32)
+            self.btn_gemini_test.clicked.connect(self._on_test_gemini)
+            test_row.addWidget(self.btn_gemini_test)
+            test_row.addStretch()
+            layout.addLayout(test_row)
+
+            self.lbl_gemini_status = CaptionLabel("")
+            self.lbl_gemini_status.setWordWrap(True)
+            layout.addWidget(self.lbl_gemini_status)
+            layout.addStretch()
+
+        def _on_test_gemini(self):
+            key = self.txt_gemini_key.text().strip()
+            if not key:
+                self.lbl_gemini_status.setText("⚠️ Vui lòng nhập Gemini API Key trước khi kiểm tra.")
+                self.lbl_gemini_status.setStyleSheet("color: #f59e0b;")
+                return
+
+            self.btn_gemini_test.setEnabled(False)
+            self.lbl_gemini_status.setText("⏳ Đang gửi request kiểm tra tới Gemini API...")
+            self.lbl_gemini_status.setStyleSheet("color: #38bdf8;")
+
+            summarizer = GeminiSummarizer(
+                api_key=key,
+                model=getattr(self.config, "gemini_model", "gemini-2.5-flash"),
+            )
+            ok, msg = summarizer.test_connection()
+            self.btn_gemini_test.setEnabled(True)
+
+            if ok:
+                self.lbl_gemini_status.setText(f"✅ {msg}")
+                self.lbl_gemini_status.setStyleSheet("color: #10b981; font-weight: bold;")
+            else:
+                self.lbl_gemini_status.setText(f"❌ {msg}")
+                self.lbl_gemini_status.setStyleSheet("color: #ef4444;")
+
         def _on_save_all(self):
             deepl_key = self.txt_deepl_key.text().strip()
             google_cred = self.txt_google_cred.text().strip()
             eleven_key = self.txt_elevenlabs_key.text().strip()
+            gemini_key = self.txt_gemini_key.text().strip()
 
             self.config.mt.deepl_key = deepl_key
             self.config.elevenlabs_key = eleven_key
+            self.config.gemini_api_key = gemini_key
             SecretManager.save_secret("deepl_api_key", deepl_key)
             SecretManager.save_secret("elevenlabs_api_key", eleven_key)
+            SecretManager.save_secret("gemini_api_key", gemini_key)
 
             if google_cred and os.path.isfile(google_cred):
                 try:
@@ -371,7 +438,8 @@ if PYQT6_AVAILABLE:
             self.config.save_user_settings()
             self.all_credentials_saved.emit({
                 "deepl_key": deepl_key,
-                "elevenlabs_key": eleven_key
+                "elevenlabs_key": eleven_key,
+                "gemini_api_key": gemini_key,
             })
             self.accept()
 

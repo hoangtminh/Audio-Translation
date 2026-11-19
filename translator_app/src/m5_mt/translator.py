@@ -21,10 +21,13 @@ import logging
 from typing import Tuple, Dict, Optional, List, Callable, Any
 
 from src.m5_mt.base_mt_engine import BaseMTEngine
+from src.m5_mt.marian_ct2_engine import MarianCTranslate2Engine
+from src.m5_mt.bergamot_engine import BergamotMTEngine
 from src.m5_mt.argos_engine import ArgosMTEngine
 from src.m5_mt.google_api_engine import GoogleAPIEngine
 from src.m5_mt.deepl_engine import DeepLTranslator
 from src.m5_mt.nllb_engine import NLLB200Engine
+from src.m5_mt.m2m100_engine import M2M100Engine
 from src.m5_mt.cache import TranslationCache
 
 logger = logging.getLogger("TextTranslator")
@@ -55,15 +58,21 @@ class TextTranslator:
         self.cache = TranslationCache()
 
         # Khởi tạo các Engine dịch thuật
+        self.marian = MarianCTranslate2Engine()
+        self.bergamot = BergamotMTEngine()
         self.argos = ArgosMTEngine(models_dir=offline_model_dir)
         self.nllb = NLLB200Engine(model_dir=nllb_model_dir)
+        self.m2m100 = M2M100Engine()
         self.deepl = DeepLTranslator(api_key=deepl_key or "")
         self.google_api = GoogleAPIEngine()
 
         # Ánh xạ từ khóa sang Engine đối ứng
         self.engines: Dict[str, BaseMTEngine] = {
-            "argos": self.argos,
+            "marian_ct2": self.marian,
+            "bergamot": self.bergamot,
             "nllb": self.nllb,
+            "m2m100": self.m2m100,
+            "argos": self.argos,
             "deepl": self.deepl,
             "google_api": self.google_api,
         }
@@ -74,12 +83,13 @@ class TextTranslator:
 
         self.last_used_engine: str = "Khởi tạo"
         self.session_history: List[dict] = []
+        self._last_src_sentence: Optional[str] = None
 
     def set_mode(self, mode: str):
         """Thay đổi chế độ hoặc engine dịch thuật được chỉ định."""
         valid_modes = (
             "auto", "offline_first",
-            "argos", "nllb", "deepl", "google_api", "cloud_only"
+            "marian_ct2", "bergamot", "nllb", "m2m100", "argos", "deepl", "google_api", "cloud_only"
         )
         mode_clean = mode.lower().strip()
         if mode_clean in valid_modes:
@@ -120,7 +130,7 @@ class TextTranslator:
         3. DeepL (nếu cặp ngôn ngữ được hỗ trợ và có key).
         4. Google Translate API (Fallback toàn năng luôn hỗ trợ).
         """
-        priority_keys = ["argos", "nllb", "deepl", "google_api"]
+        priority_keys = ["marian_ct2", "bergamot", "nllb", "m2m100", "argos", "deepl", "google_api"]
         for key in priority_keys:
             eng = self.engines[key]
             try:
@@ -144,9 +154,14 @@ class TextTranslator:
             progress_callback=progress_callback
         )
 
+    def reset_context(self):
+        """Xóa ngữ cảnh câu trước khi bắt đầu phiên thoại mới."""
+        self._last_src_sentence = None
+
     def clear_session(self):
         """Xóa lịch sử phiên dịch hiện tại."""
         self.session_history.clear()
+        self._last_src_sentence = None
 
     def clear_cache(self):
         """Xóa toàn bộ cache RAM và SQLite DB."""
@@ -179,13 +194,22 @@ class TextTranslator:
         latency_ms = dur_sec * 1000.0
         return res, self.last_used_engine, latency_ms
 
+    @staticmethod
+    def _normalize_asr_casing(text: str) -> str:
+        """Chuẩn hóa câu IN HOA TOÀN BỘ từ ASR để tránh vỡ subword SentencePiece của NLLB-200 / M2M-100."""
+        letters = [ch for ch in text if ch.isalpha()]
+        if len(letters) >= 4 and all(ch.isupper() for ch in letters):
+            lowered = text.lower()
+            return lowered[0].upper() + lowered[1:]
+        return text
+
     def translate(self, text: str, src_lang: str, tgt_lang: str) -> Tuple[str, float]:
         """
         Dịch văn bản từ src_lang sang tgt_lang với cơ chế Cache ➔ Tương thích ngôn ngữ ➔ Đa tầng Fallback.
         Trả về: (translated_text, duration_seconds).
         """
         start_t = time.perf_counter()
-        clean_text = text.strip()
+        clean_text = self._normalize_asr_casing(text.strip())
         if not clean_text:
             return "", 0.0
 
@@ -223,12 +247,18 @@ class TextTranslator:
         switched_from = ""
 
         if mode in ("auto", "offline_first"):
-            # Chế độ tự động đa tầng:
-            # Ưu tiên các engine ngoại tuyến trước, sau đó tới Cloud API, cuối cùng là Google Web Fallback
-            if self.argos.is_available(s_lang, t_lang):
-                pipeline.append(("Argos Translate", self.argos))
+            # Chế độ tự động đa tầng theo hiệu năng & chất lượng trực tiếp:
+            # MarianMT CT2 -> Bergamot -> NLLB-200 -> M2M-100 -> Argos -> DeepL -> Google API
+            if self.marian.is_available(s_lang, t_lang):
+                pipeline.append(("MarianMT (CT2 INT8)", self.marian))
+            if self.bergamot.is_available(s_lang, t_lang):
+                pipeline.append(("Bergamot (intgemm8)", self.bergamot))
             if self.nllb.is_available(s_lang, t_lang):
                 pipeline.append(("NLLB-200 INT8", self.nllb))
+            if self.m2m100.is_available(s_lang, t_lang):
+                pipeline.append(("M2M-100 418M", self.m2m100))
+            if self.argos.is_available(s_lang, t_lang):
+                pipeline.append(("Argos Translate", self.argos))
             if self.deepl.is_available(s_lang, t_lang):
                 pipeline.append(("DeepL Free API", self.deepl))
             pipeline.append(("Google Translate API", self.google_api))
@@ -279,6 +309,7 @@ class TextTranslator:
                 if candidate and candidate.strip():
                     translated = candidate.strip()
                     used_engine = engine_label
+                    self._last_src_sentence = clean_text
                     break
             except Exception as e:
                 logger.warning(f"[M5 Router] Engine [{engine_label}] thất bại: {e}. Đang chuyển tiếp...")

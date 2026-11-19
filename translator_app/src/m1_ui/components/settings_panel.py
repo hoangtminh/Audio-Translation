@@ -245,8 +245,11 @@ if PYQT6_AVAILABLE:
             self.cb_mt_model.setFont(f_ctrl)
             self.cb_mt_model.setFixedHeight(CTRL_HEIGHT)
             self.cb_mt_model.addItem("Tự động (Cache ➔ Offline ➔ Cloud)", userData="auto")
-            self.cb_mt_model.addItem("Argos Translate (Offline vi <-> en)", userData="argos")
-            self.cb_mt_model.addItem("NLLB-200 INT8 (Offline)", userData="nllb")
+            self.cb_mt_model.addItem("MarianMT / OPUS-MT (CT2 INT8 Offline)", userData="marian_ct2")
+            self.cb_mt_model.addItem("Project Bergamot (intgemm8 Offline)", userData="bergamot")
+            self.cb_mt_model.addItem("Argos Translate (Offline đa cặp)", userData="argos")
+            self.cb_mt_model.addItem("NLLB-200 INT8 (Offline 200+ ngôn ngữ)", userData="nllb")
+            self.cb_mt_model.addItem("M2M-100 418M (Offline 100+ ngôn ngữ)", userData="m2m100")
             self.cb_mt_model.addItem("DeepL Translator (Cloud Free)", userData="deepl")
             self.cb_mt_model.addItem("Google Translate API (Online)", userData="google_api")
             self.cb_mt_model.currentIndexChanged.connect(self._on_mt_model_changed)
@@ -447,14 +450,62 @@ if PYQT6_AVAILABLE:
                     break
             self.cb_tgt.blockSignals(False)
 
+            self.sync_asr_models()
+            self.sync_mt_models()
             self.sync_tts_models()
             self.sync_voices()
 
         def set_voice_map(self, voice_map: Dict[str, List[Dict[str, str]]]):
             """Thiết lập danh mục giọng đọc theo ngôn ngữ."""
             self._voice_map = voice_map
+            self.sync_asr_models()
+            self.sync_mt_models()
             self.sync_tts_models()
             self.sync_voices()
+
+        @staticmethod
+        def _sync_filtered_combobox(combo, supported_models: Dict[str, str], fallback_key: str = "auto"):
+            """Cập nhật các option của combobox theo danh sách model hỗ trợ, giữ lại lựa chọn nếu hợp lệ."""
+            cur_key = combo.currentData() if combo.count() > 0 else fallback_key
+            cur_key = cur_key or fallback_key
+
+            combo.blockSignals(True)
+            combo.clear()
+            for m_key, label in supported_models.items():
+                combo.addItem(label, userData=m_key)
+
+            idx = -1
+            for i in range(combo.count()):
+                if combo.itemData(i) == cur_key:
+                    idx = i
+                    break
+            if idx < 0:
+                for i in range(combo.count()):
+                    if combo.itemData(i) == fallback_key:
+                        idx = i
+                        break
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+            elif combo.count() > 0:
+                combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+
+        def sync_asr_models(self):
+            """Cập nhật danh sách mô hình ASR phù hợp với ngôn ngữ nguồn hiện tại."""
+            if not hasattr(self, "cb_asr_model") or not hasattr(self, "cb_src"):
+                return
+            src_code = self._get_lang_code(self.cb_src)
+            supported = self.lang_config.get_supported_asr_models_for_language(src_code)
+            self._sync_filtered_combobox(self.cb_asr_model, supported, fallback_key="auto")
+
+        def sync_mt_models(self):
+            """Cập nhật danh sách mô hình dịch MT phù hợp với cặp ngôn ngữ nguồn -> đích hiện tại."""
+            if not hasattr(self, "cb_mt_model") or not hasattr(self, "cb_src") or not hasattr(self, "cb_tgt"):
+                return
+            src_code = self._get_lang_code(self.cb_src)
+            tgt_code = self._get_lang_code(self.cb_tgt)
+            supported = self.lang_config.get_supported_mt_models_for_pair(src_code, tgt_code)
+            self._sync_filtered_combobox(self.cb_mt_model, supported, fallback_key="auto")
 
         def sync_tts_models(self):
             """Làm mới danh sách mô hình TTS chỉ hiển thị các mô hình hỗ trợ ngôn ngữ đích hiện tại."""
@@ -462,27 +513,8 @@ if PYQT6_AVAILABLE:
                 return
 
             tgt_code = self._get_lang_code(self.cb_tgt)
-            cur_tts = self.cb_tts_model.currentData() if self.cb_tts_model.count() > 0 else "auto"
-            cur_tts = cur_tts or "auto"
-
             supported_models = self.lang_config.get_supported_tts_models_for_language(tgt_code)
-
-            self.cb_tts_model.blockSignals(True)
-            self.cb_tts_model.clear()
-            for m_key, label in supported_models.items():
-                self.cb_tts_model.addItem(label, userData=m_key)
-
-            # Giữ lại lựa chọn trước nếu ngôn ngữ mới cũng hỗ trợ
-            idx = -1
-            for i in range(self.cb_tts_model.count()):
-                if self.cb_tts_model.itemData(i) == cur_tts:
-                    idx = i
-                    break
-            if idx >= 0:
-                self.cb_tts_model.setCurrentIndex(idx)
-            elif self.cb_tts_model.count() > 0:
-                self.cb_tts_model.setCurrentIndex(0)
-            self.cb_tts_model.blockSignals(False)
+            self._sync_filtered_combobox(self.cb_tts_model, supported_models, fallback_key="auto")
 
             self._update_tts_status_label()
 
@@ -592,6 +624,8 @@ if PYQT6_AVAILABLE:
             new_src = self._get_lang_code(self.cb_src)
             new_tgt = self._get_lang_code(self.cb_tgt)
 
+            self.sync_asr_models()
+            self.sync_mt_models()
             self.sync_tts_models()
             self.sync_voices()
             self._check_and_adjust_mt_engine(auto_switch=True)
@@ -602,11 +636,15 @@ if PYQT6_AVAILABLE:
             """Khôi phục cài đặt mặc định."""
             self.cb_src.setCurrentIndex(0)  # vi
             self.cb_tgt.setCurrentIndex(0)  # en
+            self.sync_asr_models()
+            self.sync_mt_models()
             self.sync_tts_models()
             self.sync_voices()
             self._emit_settings_changed()
 
         def _on_src_changed(self):
+            self.sync_asr_models()
+            self.sync_mt_models()
             src_code = self._get_lang_code(self.cb_src)
             tgt_code = self._get_lang_code(self.cb_tgt)
             self._check_and_adjust_mt_engine(auto_switch=True)
@@ -614,6 +652,8 @@ if PYQT6_AVAILABLE:
             self._emit_settings_changed()
 
         def _on_tgt_changed(self):
+            self.sync_asr_models()
+            self.sync_mt_models()
             self.sync_tts_models()
             self.sync_voices()
             src_code = self._get_lang_code(self.cb_src)

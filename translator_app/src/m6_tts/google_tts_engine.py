@@ -46,8 +46,8 @@ class GoogleCloudTTSEngine(BaseTTSEngine):
         "ja": {"code": "ja-JP", "voice": "ja-JP-Neural2-B"},
         "zh": {"code": "cmn-CN", "voice": "cmn-CN-Wavenet-A"},
         "ko": {"code": "ko-KR", "voice": "ko-KR-Neural2-A"},
-        "fr": {"code": "fr-FR", "voice": "fr-FR-Neural2-F"},
-        "de": {"code": "de-DE", "voice": "de-DE-Neural2-G"},
+        "fr": {"code": "fr-FR", "voice": "fr-FR-Neural2-A"},
+        "de": {"code": "de-DE", "voice": "de-DE-Neural2-F"},
         "es": {"code": "es-ES", "voice": "es-ES-Neural2-A"},
         "ru": {"code": "ru-RU", "voice": "ru-RU-Wavenet-A"},
     }

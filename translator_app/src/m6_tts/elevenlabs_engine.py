@@ -29,25 +29,31 @@ class ElevenLabsTTSEngine(BaseTTSEngine):
 
     BASE_URL = "https://api.elevenlabs.io/v1/text-to-speech"
 
-    # Bản đồ ánh xạ ID giọng đọc mặc định của ElevenLabs
+    # Bản đồ ánh xạ Voice ID Premade hoạt động thực tế trên ElevenLabs Free API (HTTP 200 với eleven_flash_v2_5)
     VOICE_ID_MAP: Dict[str, str] = {
-        "eleven_george": "JBFqnCBsd6RMkjVDRZzb",    # George - Nam trầm ấm
-        "eleven_alice": "Xb7hH8MSUJpSbSDYk0k2",     # Alice - Nữ biểu cảm, truyền cảm
+        "eleven_sarah": "EXAVITQu4vr4xnSDxMaL",     # Sarah - Nữ ấm áp, nhẹ nhàng
+        "eleven_liam": "TX3LPaxmHKxFdv7VOQHJ",      # Liam - Nam sáng giọng, rõ chữ
+        "eleven_jessica": "cgSgspJ2msm6clMCkdW9",   # Jessica - Nữ tươi tắn, tự nhiên
+        "eleven_eric": "cjVigY5qzO86Huf0OWal",      # Eric - Nam trầm vừa, thân thiện
+        "eleven_alice": "Xb7hH8MSUJpSbSDYk0k2",     # Alice - Nữ chuẩn mực, mượt mà
+        "eleven_george": "JBFqnCBsd6RMkjVDRZzb",    # George - Nam trầm ấm, lịch lãm
+        "eleven_laura": "FGY2WhTYpPnrIDTdsKH5",     # Laura - Nữ sắc nét, rõ ràng
+        "eleven_roger": "CwhRBWXzGAHq8TQ4Fs17",     # Roger - Nam điềm tĩnh
         "eleven_lily": "pFZP5JQG7iQjIQuC4Bku",      # Lily - Nữ tự nhiên
-        "eleven_daniel": "onwK4e9ZLuTAKqWW03F9",    # Daniel - Nam phóng sự / phát thanh
-        "eleven_jessica": "cgSgspJ2msm6clMCkdW9",   # Jessica - Nữ trẻ trung
+        "eleven_daniel": "onwK4e9ZLuTAKqWW03F9",    # Daniel - Nam phát thanh
         "eleven_brian": "nPczCjzI2devNBz1zQrb",     # Brian - Nam trầm
-        "eleven_sarah": "EXAVITQu4vr4xnSDxMaL",     # Sarah - Nữ sinh động
-        "eleven_eric": "cjVigY5qzO86Huf0OWal",      # Eric - Nam năng động
-        "eleven_callum": "N2lVS1w4EtoT3dr4eOWO",    # Callum - Nam trung niên
-        "eleven_charlie": "IKne3meq5aSn9XLyUdCD",   # Charlie - Nam hội thoại
-        "eleven_bill": "pqHfZKP75CvOlQylNhV4",      # Bill - Nam phát thanh
-        "eleven_river": "SAz9YHcvj6GT2YYXdXww",     # River - Trung tính
-        "eleven_will": "bIHbv24MWmeRgasZH58o",      # Will - Nam tự tin
-        "eleven_matilda": "XrExE9yKIg1WjnnlVkGX",   # Matilda - Nữ ấm áp
+        # Alias sang các giọng Free hoạt động để không bị lỗi 402
+        "eleven_talia": "EXAVITQu4vr4xnSDxMaL",
+        "eleven_lawrence": "TX3LPaxmHKxFdv7VOQHJ",
+        "eleven_jade": "cgSgspJ2msm6clMCkdW9",
+        "eleven_eddie": "cjVigY5qzO86Huf0OWal",
+        "eleven_alicia": "Xb7hH8MSUJpSbSDYk0k2",
+        "eleven_eldrin": "JBFqnCBsd6RMkjVDRZzb",
+        "eleven_elara": "FGY2WhTYpPnrIDTdsKH5",
+        "eleven_darian": "CwhRBWXzGAHq8TQ4Fs17",
     }
 
-    DEFAULT_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb"  # George
+    DEFAULT_VOICE_ID = "EXAVITQu4vr4xnSDxMaL"  # Sarah (Free Premade Default)
 
     def __init__(self, api_key: Optional[str] = None):
         self._explicit_key = api_key
@@ -58,21 +64,27 @@ class ElevenLabsTTSEngine(BaseTTSEngine):
         if self._explicit_key:
             return self._explicit_key
 
-        try:
-            from ..core.secret_manager import SecretManager
-            sec = SecretManager.get_secret("elevenlabs_api_key")
-            if sec:
-                return sec
-        except Exception:
+        for getter in (self._import_secret_manager,):
             try:
-                from src.core.secret_manager import SecretManager
-                sec = SecretManager.get_secret("elevenlabs_api_key")
-                if sec:
-                    return sec
+                sm = getter()
+                if sm is not None:
+                    for key_name in ("elevenlabs_api_key", "elevenlabs_key"):
+                        sec = sm.get_secret(key_name)
+                        if sec:
+                            return sec
             except Exception:
                 pass
 
         return ""
+
+    @staticmethod
+    def _import_secret_manager():
+        try:
+            from ..core.secret_manager import SecretManager
+            return SecretManager
+        except Exception:
+            from src.core.secret_manager import SecretManager
+            return SecretManager
 
     def is_voice_available(self, voice_id: str) -> bool:
         """Kiểm tra API Key đã được cấu hình hay chưa."""
@@ -112,10 +124,10 @@ class ElevenLabsTTSEngine(BaseTTSEngine):
             "Content-Type": "application/json"
         }
 
-        # Model ElevenLabs Multilingual v2 hỗ trợ tiếng Việt và hơn 29 ngôn ngữ
+        # Model ElevenLabs Flash v2.5 tự động nhận diện đa ngôn ngữ (Việt, Anh, Nhật, Hàn, Trung...) và hỗ trợ gói Free
         payload = {
             "text": text_clean,
-            "model_id": "eleven_multilingual_v2",
+            "model_id": "eleven_flash_v2_5",
             "voice_settings": {
                 "stability": 0.5,
                 "similarity_boost": 0.75
@@ -160,7 +172,7 @@ class ElevenLabsTTSEngine(BaseTTSEngine):
 
         payload = {
             "text": text_clean,
-            "model_id": "eleven_multilingual_v2",
+            "model_id": "eleven_flash_v2_5",
             "voice_settings": {
                 "stability": 0.5,
                 "similarity_boost": 0.75
@@ -209,7 +221,7 @@ class ElevenLabsTTSEngine(BaseTTSEngine):
             resp = self._session.post(
                 url,
                 headers={"xi-api-key": api_key, "Content-Type": "application/json"},
-                json={"text": "Hi", "model_id": "eleven_turbo_v2_5"},
+                json={"text": "Hi", "model_id": "eleven_flash_v2_5"},
                 timeout=10
             )
 

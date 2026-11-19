@@ -53,8 +53,11 @@ class UnifiedTTSManager:
         # Khởi tạo các engine
         self.piper_engine = PiperTTSEngine(self.models_dir)
         self.sherpa_engine = SherpaTTSEngine(self.models_dir)
+        kokoro_model = os.path.join(self.models_dir, "kokoro-v1.0.onnx")
+        if not os.path.isfile(kokoro_model):
+            kokoro_model = os.path.join(self.models_dir, "kokoro-v0_19.onnx")
         self.kokoro_engine = KokoroONNXEngine(
-            model_path=os.path.join(self.models_dir, "kokoro-v0_19.onnx"),
+            model_path=kokoro_model,
             voices_dir=self.models_dir
         )
         self.edge_engine = EdgeTTSEngine()
@@ -79,7 +82,7 @@ class UnifiedTTSManager:
                 detected_engine = "google_tts"
             elif "vais" in v_lower or "csa" in v_lower or "lessac" in v_lower or "25hours" in v_lower:
                 detected_engine = "piper"
-            elif "kokoro" in v_lower:
+            elif "kokoro" in v_lower or v_lower.startswith(("af_", "am_", "bf_", "bm_", "jf_", "jm_", "zf_", "zm_", "ff_", "ef_", "em_")):
                 detected_engine = "kokoro"
             elif "neural" in v_lower or ("-" in v_id and len(v_id) > 6):
                 detected_engine = "edge_tts"

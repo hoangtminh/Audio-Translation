@@ -95,10 +95,11 @@ class SherpaTTSEngine(BaseTTSEngine):
         piper_voice = piper.PiperVoice.load(onnx_path, config_path=json_path)
         self._piper_voices[base_id] = piper_voice
 
+        local_espeak = os.path.join(self.models_dir, "espeak-ng-data")
         cfg = sherpa_onnx.OfflineTtsConfig()
         cfg.model.vits.model = onnx_path
         cfg.model.vits.tokens = tokens_path
-        cfg.model.vits.data_dir = str(piper_voice.espeak_data_dir)
+        cfg.model.vits.data_dir = local_espeak if os.path.isdir(local_espeak) else str(piper_voice.espeak_data_dir)
         cfg.model.num_threads = 2
 
         tts = sherpa_onnx.OfflineTts(cfg)

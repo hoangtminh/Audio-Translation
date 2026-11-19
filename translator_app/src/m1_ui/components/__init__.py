@@ -10,6 +10,7 @@ from src.m1_ui.components.waveform_widget import (
     QWaveformWidget
 )
 from src.m1_ui.components.transcript_panel import TranscriptPanel
+from src.m1_ui.components.summary_panel import SummaryPanel
 from src.m1_ui.components.settings_panel import SettingsPanel
 from src.m1_ui.components.footer_bar import TelemetryFooter
 from src.m1_ui.components.mini_window import FloatingMiniWindow
@@ -20,6 +21,7 @@ __all__ = [
     "OscilloscopeWidget",
     "QWaveformWidget",
     "TranscriptPanel",
+    "SummaryPanel",
     "SettingsPanel",
     "TelemetryFooter",
     "FloatingMiniWindow",

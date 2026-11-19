@@ -10,7 +10,7 @@ try:
     from PyQt6.QtGui import QFont
     from qfluentwidgets import (
         SubtitleLabel, StrongBodyLabel, CaptionLabel, BodyLabel,
-        SwitchButton, CheckBox, PrimaryPushButton, PushButton
+        SwitchButton, CheckBox, ComboBox, PrimaryPushButton, PushButton
     )
     PYQT6_AVAILABLE = True
 except ImportError:
@@ -22,7 +22,7 @@ except ImportError:
         from PySide6.QtGui import QFont
         from qfluentwidgets import (
             SubtitleLabel, StrongBodyLabel, CaptionLabel, BodyLabel,
-            SwitchButton, CheckBox, PrimaryPushButton, PushButton
+            SwitchButton, CheckBox, ComboBox, PrimaryPushButton, PushButton
         )
         PYQT6_AVAILABLE = True
     except ImportError:
@@ -89,6 +89,27 @@ if PYQT6_AVAILABLE:
             )
             root.addWidget(self.card_aec)
 
+            self.card_summary, self.lbl_summary_desc, self.switch_auto_summary = self._make_setting_card(
+                "Tự động tóm tắt hội thoại (Gemini AI)",
+                "Tóm tắt các nội dung chính từ người nói theo chu kỳ 30-45s và tự ngắt khi không có câu thoại mới.",
+                bool(getattr(self.config, "enable_auto_summary", True)),
+            )
+            interval_row = QHBoxLayout()
+            interval_row.setContentsMargins(0, 4, 0, 0)
+            lbl_interval = BodyLabel("Chu kỳ tóm tắt:", self.card_summary)
+            self.cb_summary_interval = ComboBox(self.card_summary)
+            for sec in (30, 35, 40, 45):
+                self.cb_summary_interval.addItem(f"{sec} giây", userData=sec)
+            cur_sec = max(30, min(45, int(getattr(self.config, "summary_interval_sec", 35))))
+            best_idx = min(range(4), key=lambda i: abs([30, 35, 40, 45][i] - cur_sec))
+            self.cb_summary_interval.setCurrentIndex(best_idx)
+            interval_row.addWidget(lbl_interval)
+            interval_row.addWidget(self.cb_summary_interval)
+            interval_row.addStretch(1)
+            # Chèn hàng chọn chu kỳ vào cột text bên trái của card_summary
+            self.card_summary.layout().itemAt(0).layout().addLayout(interval_row)
+            root.addWidget(self.card_summary)
+
             btn_row = QHBoxLayout()
             btn_row.addStretch(1)
             self.btn_cancel = PushButton("Hủy", self)
@@ -108,19 +129,29 @@ if PYQT6_AVAILABLE:
                 f"background-color: {pal['card_bg']}; border: 1px solid {pal['border']}; border-radius: 8px; }}"
             )
             desc_qss = f"color: {pal['text_secondary']};"
-            for card_w, desc_lbl in ((self.card, self.lbl_desc), (self.card_aec, self.lbl_aec_desc)):
+            for card_w, desc_lbl in (
+                (self.card, self.lbl_desc),
+                (self.card_aec, self.lbl_aec_desc),
+                (self.card_summary, self.lbl_summary_desc),
+            ):
                 card_w.setStyleSheet(card_qss)
                 desc_lbl.setStyleSheet(desc_qss)
 
         def _on_save(self):
             val_confirm = bool(self.switch_confirm_exit.isChecked())
             val_aec = bool(self.switch_echo_cancel.isChecked())
+            val_summary = bool(self.switch_auto_summary.isChecked())
+            val_interval = [30, 35, 40, 45][self.cb_summary_interval.currentIndex()]
             self.config.confirm_before_exit = val_confirm
             self.config.enable_echo_cancellation = val_aec
+            self.config.enable_auto_summary = val_summary
+            self.config.summary_interval_sec = val_interval
             self.config.save_user_settings()
             self.settings_saved.emit({
                 "confirm_before_exit": val_confirm,
                 "enable_echo_cancellation": val_aec,
+                "enable_auto_summary": val_summary,
+                "summary_interval_sec": val_interval,
             })
             self.accept()
 

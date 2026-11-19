@@ -22,11 +22,27 @@ class KokoroONNXEngine(BaseTTSEngine):
     Tạo ra giọng nói tự nhiên hàng đầu, hỗ trợ đa giọng nói thông qua vector embedding (.bin).
     """
 
+    VOICE_ALIAS_MAP = {
+        "ja_JP-kokoro-yuki": "jf_alpha",
+    }
+
     def __init__(self, model_path: str, voices_dir: str):
         self.model_path = str(model_path)
         self.voices_dir = str(voices_dir)
         self._kokoro = None
         self._lock = threading.Lock()
+
+    def _resolve_voices_file(self) -> str:
+        if os.path.isfile(self.voices_dir):
+            return self.voices_dir
+        combined = os.path.join(self.voices_dir, "voices-v1.0.bin")
+        if os.path.isfile(combined):
+            return combined
+        return self.voices_dir
+
+    def _resolve_voice_id(self, voice_id: str) -> str:
+        vid = (voice_id or "").strip()
+        return self.VOICE_ALIAS_MAP.get(vid, vid or "af_bella")
 
     def _ensure_model_loaded(self):
         with self._lock:
@@ -34,11 +50,19 @@ class KokoroONNXEngine(BaseTTSEngine):
                 from kokoro_onnx import Kokoro
                 if not os.path.isfile(self.model_path):
                     raise FileNotFoundError(f"Chưa có tệp mô hình Kokoro: {self.model_path}")
-                self._kokoro = Kokoro(self.model_path, voices_path=self.voices_dir)
+                voices_file = self._resolve_voices_file()
+                if not os.path.isfile(voices_file):
+                    raise FileNotFoundError(f"Chưa có tệp giọng Kokoro: {voices_file}")
+                self._kokoro = Kokoro(self.model_path, voices_path=voices_file)
 
     def is_voice_available(self, voice_id: str) -> bool:
-        voice_bin = os.path.join(self.voices_dir, f"{voice_id}.bin")
-        return os.path.isfile(self.model_path) and os.path.isfile(voice_bin)
+        if not os.path.isfile(self.model_path):
+            return False
+        voices_file = self._resolve_voices_file()
+        if os.path.isfile(voices_file):
+            return True
+        resolved = self._resolve_voice_id(voice_id)
+        return os.path.isfile(os.path.join(self.voices_dir, f"{resolved}.bin"))
 
     def synthesize_stream(
         self, text: str, config: TTSConfig
@@ -51,10 +75,9 @@ class KokoroONNXEngine(BaseTTSEngine):
         sample_rate = 24000
         safe_speed = max(0.5, min(config.speed, 2.0))
 
-        # Ánh xạ ngôn ngữ chuẩn cho kokoro (ví dụ: en-us, ja, zh...)
-        lang = config.language.lower()
-        if lang == "en":
-            lang = "en-us"
+        # Ánh xạ ngôn ngữ chuẩn cho kokoro (ví dụ: en-us, fr-fr, ja, zh...)
+        lang_raw = config.language.lower().split("-")[0]
+        lang = {"en": "en-us", "fr": "fr-fr"}.get(lang_raw, lang_raw)
 
         chunk_queue = queue.Queue()
 
@@ -63,7 +86,7 @@ class KokoroONNXEngine(BaseTTSEngine):
                 try:
                     async_stream = self._kokoro.create_stream(
                         text=text_clean,
-                        voice=config.voice_id,
+                        voice=self._resolve_voice_id(config.voice_id),
                         speed=safe_speed,
                         lang=lang
                     )

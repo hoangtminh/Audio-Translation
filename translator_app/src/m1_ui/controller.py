@@ -34,6 +34,7 @@ from src.m5_mt.translator import TextTranslator
 from src.m6_tts.tts_engine import TextToSpeechEngine
 from src.m7_scheduler.playback_scheduler import PlaybackScheduler
 from src.m8_virtual_mic.virtual_audio import VirtualAudioEndpoint
+from src.m9_summary.gemini_summarizer import GeminiSummarizer, ConversationSummaryManager
 
 
 class PipelineCoordinator:
@@ -47,6 +48,8 @@ class PipelineCoordinator:
         self.on_transcript: Optional[Callable[[str, str, Dict], None]] = None  # (src_text, tgt_text, metrics)
         self.on_partial_transcript: Optional[Callable[[str, str], None]] = None  # (stage, preview_text)
         self.on_error: Optional[Callable[[str], None]] = None             # (error_message)
+        self.on_summary: Optional[Callable[[str, Dict], None]] = None      # (summary_text, metadata)
+        self.on_summary_status: Optional[Callable[[str, str], None]] = None # (status_text, state_type)
 
         # Trạng thái phiên
         self.is_running = False
@@ -75,7 +78,7 @@ class PipelineCoordinator:
         if hasattr(self.capture, "echo_canceller"):
             self.capture.echo_canceller.enabled = bool(getattr(self.config, "enable_echo_cancellation", True))
 
-        # M3: VAD & Phân đoạn
+        # M3: VAD & Phân đoạn (Dynamic Silence Hangover + Soft-split)
         self.vad = VoiceActivityDetector(
             sample_rate=self.config.audio.sample_rate,
             silence_threshold=self.config.vad.silence_threshold,
@@ -83,8 +86,13 @@ class PipelineCoordinator:
             min_speech_frames=self.config.vad.min_speech_frames,
             max_duration_seconds=self.config.vad.max_segment_seconds,
             min_chunk_duration=getattr(self.config.vad, "min_chunk_duration", 1.0),
-            micropause_frames_limit=getattr(self.config.vad, "micropause_frames_limit", 4),
-            pre_speech_frames=self.config.vad.pre_speech_frames
+            micropause_frames_limit=getattr(self.config.vad, "micropause_frames_limit", 10),
+            pre_speech_frames=self.config.vad.pre_speech_frames,
+            dynamic_hangover=getattr(self.config.vad, "dynamic_hangover", True),
+            hangover_early_ms=getattr(self.config.vad, "hangover_early_ms", 700),
+            hangover_mid_ms=getattr(self.config.vad, "hangover_mid_ms", 400),
+            hangover_ceil_ms=getattr(self.config.vad, "hangover_ceil_ms", 180),
+            soft_split_window_sec=getattr(self.config.vad, "soft_split_window_sec", 2.0),
         )
 
         # M4: ASR (Sherpa-ONNX / Faster-Whisper / FunASR)
@@ -136,6 +144,27 @@ class PipelineCoordinator:
         # Chống lặp và chống dội âm (Acoustic Echo Cancellation / Ducking)
         self.is_tts_playing = False
         self._tts_hangover_until = 0.0
+
+        # M9: Tóm tắt hội thoại định kỳ bằng Gemini API
+        self.summary_manager = ConversationSummaryManager(
+            summarizer=GeminiSummarizer(
+                api_key=getattr(self.config, "gemini_api_key", ""),
+                model=getattr(self.config, "gemini_model", "gemini-2.5-flash"),
+            ),
+            interval_sec=getattr(self.config, "summary_interval_sec", 35),
+            enabled=bool(getattr(self.config, "enable_auto_summary", True)),
+            target_lang=self.config.tgt_lang,
+        )
+        self.summary_manager.on_summary_ready = self._handle_summary_ready
+        self.summary_manager.on_summary_status = self._handle_summary_status
+
+    def _handle_summary_ready(self, summary_text: str, meta: Dict):
+        if self.on_summary:
+            self.on_summary(summary_text, meta)
+
+    def _handle_summary_status(self, status_text: str, state_type: str):
+        if self.on_summary_status:
+            self.on_summary_status(status_text, state_type)
 
     def _start_playback_worker(self):
         """Khởi động worker phát âm thanh tuần tự cho M8 (Virtual Mic & Speakers)."""
@@ -498,7 +527,10 @@ class PipelineCoordinator:
             if hasattr(self.asr, "set_engine"):
                 self.asr.set_engine(self.config.asr.engine, src_lang=src_lang)
 
-        if tgt_lang: self.config.tgt_lang = tgt_lang
+        if tgt_lang:
+            self.config.tgt_lang = tgt_lang
+            if hasattr(self, "summary_manager"):
+                self.summary_manager.set_target_lang(tgt_lang)
         if voice: self.config.selected_voice = voice
         if volume is not None: self.config.volume = volume
         if input_dev is not None: self.config.input_device = input_dev
@@ -768,8 +800,11 @@ class PipelineCoordinator:
         }
 
         # Cập nhật kết quả lên UI: Văn bản gốc (ASR M4) và Bản dịch (M5)
-        if self.on_transcript and session_id == self.current_session_id:
-            self.on_transcript(src_text, tgt_text, metrics)
+        if session_id == self.current_session_id:
+            if hasattr(self, "summary_manager"):
+                self.summary_manager.add_utterance(src_text, tgt_text)
+            if self.on_transcript:
+                self.on_transcript(src_text, tgt_text, metrics)
 
     def _handle_playback_ready(self, segment_id: int, pcm_to_play: np.ndarray, duration: float):
         """M8: Nhận âm thanh tuần tự từ M7 và đưa vào hàng đợi phát M8."""

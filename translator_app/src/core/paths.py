@@ -201,18 +201,58 @@ def get_translation_model_dir() -> Path:
         return fallback_dir
 
 
+def get_mt_models_dir() -> Path:
+    """
+    Thư mục lưu trữ các model dịch cục bộ CTranslate2 (MarianMT / OPUS-MT, NLLB-200).
+    Ưu tiên 1: assets/models/mt trong bundle ứng dụng (nếu có sẵn).
+    Ưu tiên 2: ~/.local/share/AIAudioTranslator/models/mt
+    """
+    base_dir = get_base_dir()
+    bundled = base_dir / "assets" / "models" / "mt"
+    if bundled.is_dir():
+        return bundled
+
+    try:
+        user_dir = Path.home() / ".local" / "share" / "AIAudioTranslator" / "models" / "mt"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        return user_dir
+    except OSError:
+        fallback_dir = Path("/tmp/ai_audio_translator/models/mt")
+        fallback_dir.mkdir(parents=True, exist_ok=True)
+        return fallback_dir
+
+
 def get_nllb_model_dir() -> Path:
     """Đường dẫn tới thư mục mô hình NLLB-200 CTranslate2 INT8."""
     base_dir = get_base_dir()
-    p1 = base_dir / "assets" / "models" / "nllb-200-ct2-int8"
-    if p1.is_dir() and (p1 / "model.bin").is_file():
-        return p1
+    candidates = [
+        base_dir / "assets" / "models" / "mt" / "nllb-200-distilled-600M-int8",
+        base_dir / "assets" / "models" / "mt" / "nllb-200-distilled-600M-ct2-int8",
+        base_dir / "assets" / "models" / "nllb-200-ct2-int8",
+        Path.home() / ".local" / "share" / "AIAudioTranslator" / "models" / "mt" / "nllb-200-distilled-600M-int8",
+        Path.home() / ".local" / "share" / "AIAudioTranslator" / "models" / "mt" / "nllb-200-distilled-600M-ct2-int8",
+        Path.home() / ".cache" / "ai_audio_translator" / "models" / "nllb-200-ct2-int8",
+    ]
+    for path in candidates:
+        if path.is_dir() and (path / "model.bin").is_file():
+            return path
 
-    user_p = Path.home() / ".cache" / "ai_audio_translator" / "models" / "nllb-200-ct2-int8"
-    if user_p.is_dir() and (user_p / "model.bin").is_file():
-        return user_p
+    return candidates[0]
 
-    return p1
+
+def get_m2m100_model_dir() -> Path:
+    """Đường dẫn tới thư mục mô hình M2M-100 418M CTranslate2."""
+    base_dir = get_base_dir()
+    candidates = [
+        base_dir / "assets" / "models" / "mt" / "m2m100_418m",
+        Path.home() / ".local" / "share" / "AIAudioTranslator" / "models" / "mt" / "m2m100_418m",
+        Path.home() / ".cache" / "ai_audio_translator" / "models" / "m2m100_418m",
+    ]
+    for path in candidates:
+        if path.is_dir() and (path / "model.bin").is_file():
+            return path
+
+    return candidates[0]
 
 
 def get_translation_cache_db() -> Path:
