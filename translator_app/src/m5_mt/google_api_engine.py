@@ -5,8 +5,6 @@ Khoa Kỹ thuật Máy tính - SOICT / HUST
 
 import time
 import logging
-import requests
-from typing import Optional
 
 from src.m5_mt.base_mt_engine import BaseMTEngine
 
@@ -24,12 +22,24 @@ class GoogleAPIEngine(BaseMTEngine):
 
     def __init__(self):
         super().__init__(engine_name="Google Translate API", is_offline=False)
-        self._session = requests.Session()
-        self._session.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-        })
+        self._session_obj = None
         self._last_request_time = 0.0
         self._min_interval = 0.1  # 100ms giữa các request
+
+    @property
+    def _session(self):
+        if self._session_obj is None:
+            import requests
+            sess = requests.Session()
+            sess.headers.update({
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+            })
+            self._session_obj = sess
+        return self._session_obj
+
+    @_session.setter
+    def _session(self, val):
+        self._session_obj = val
 
     def is_available(self, src_lang: str, tgt_lang: str) -> bool:
         """Google API luôn hỗ trợ tất cả các ngôn ngữ thông dụng."""

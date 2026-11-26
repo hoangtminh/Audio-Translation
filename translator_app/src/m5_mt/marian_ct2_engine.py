@@ -30,13 +30,20 @@ class MarianCTranslate2Engine(BaseMTEngine):
         self._loaded_pairs: Dict[Tuple[str, str], dict] = {}
         self._lock = threading.Lock()
 
+    def reload(self):
+        """Xóa cache các cặp model MarianMT để nạp lại từ đĩa."""
+        with self._lock:
+            self._loaded_pairs.clear()
+
     def _candidate_dirs(self, src_lang: str, tgt_lang: str) -> List[str]:
+        from src.core.paths import get_user_models_root
         s = src_lang.lower().split("-")[0]
         t = tgt_lang.lower().split("-")[0]
         folder = f"opus-mt-{s}-{t}-ct2"
         roots = []
         if self.models_root:
             roots.append(self.models_root)
+        roots.append(str(get_user_models_root() / "mt"))
         roots.append(str(get_base_dir() / "assets" / "models" / "mt"))
         roots.append(str(get_mt_models_dir()))
         seen = []

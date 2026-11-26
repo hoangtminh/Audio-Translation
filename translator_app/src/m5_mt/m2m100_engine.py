@@ -4,6 +4,7 @@ Hỗ trợ dịch trực tiếp 100+ ngôn ngữ (vi, en, ja, zh, ko, fr, de, es
 không cần bắc cầu qua tiếng Anh, dùng SentencePiece thuần túy trên CPU.
 """
 
+import importlib.util
 import os
 import logging
 import threading
@@ -15,23 +16,22 @@ from src.core.paths import get_m2m100_model_dir
 logger = logging.getLogger("M2M100Engine")
 
 M2M100_LANG_MAP: Dict[str, str] = {
-    "vi": "__vi__",
-    "en": "__en__",
-    "zh": "__zh__",
-    "ja": "__ja__",
-    "ko": "__ko__",
-    "fr": "__fr__",
-    "de": "__de__",
-    "es": "__es__",
-    "ru": "__ru__",
-    "th": "__th__",
-    "id": "__id__",
-    "it": "__it__",
-    "pt": "__pt__",
-    "ar": "__ar__",
-    "hi": "__hi__",
-    "nl": "__nl__",
+    code: f"__{code}__"
+    for code in (
+        "af", "am", "ar", "ast", "az", "ba", "be", "bg", "bn", "br", "bs", "ca", "ceb",
+        "cs", "cy", "da", "de", "el", "en", "es", "et", "fa", "ff", "fi", "fr", "fy",
+        "ga", "gd", "gl", "gu", "ha", "he", "hi", "hr", "ht", "hu", "hy", "id", "ig",
+        "ilo", "is", "it", "ja", "jv", "ka", "kk", "km", "kn", "ko", "lb", "lg", "ln",
+        "lo", "lt", "lv", "mg", "mk", "ml", "mn", "mr", "ms", "my", "ne", "nl", "no",
+        "ns", "oc", "or", "pa", "pl", "ps", "pt", "ro", "ru", "sd", "si", "sk", "sl",
+        "so", "sq", "sr", "ss", "su", "sv", "sw", "ta", "th", "tl", "tn", "tr", "uk",
+        "ur", "uz", "vi", "wo", "xh", "yi", "yo", "zh", "zu",
+    )
 }
+M2M100_LANG_MAP["jw"] = "__jv__"
+M2M100_LANG_MAP["nb"] = "__no__"
+M2M100_LANG_MAP["pb"] = "__pt__"
+M2M100_LANG_MAP["zt"] = "__zh__"
 
 
 class M2M100Engine(BaseMTEngine):
@@ -52,9 +52,24 @@ class M2M100Engine(BaseMTEngine):
         self.translator = None
         self.sp = None
         self._lock = threading.Lock()
-        self._load_if_exists()
+
+    def reload(self):
+        """Giải phóng mô hình M2M-100 để nạp lại khi cần."""
+        with self._lock:
+            self.model_dir = str(get_m2m100_model_dir())
+            self.translator = None
+            self.sp = None
+
+    def _has_model_files(self) -> bool:
+        model_file = os.path.join(self.model_dir, "model.bin")
+        sp_file = os.path.join(self.model_dir, "sentencepiece.model")
+        if not os.path.isfile(model_file) or not os.path.isfile(sp_file):
+            return False
+        return importlib.util.find_spec("ctranslate2") is not None and importlib.util.find_spec("sentencepiece") is not None
 
     def _load_if_exists(self):
+        if self.translator is not None and self.sp is not None:
+            return
         model_file = os.path.join(self.model_dir, "model.bin")
         sp_file = os.path.join(self.model_dir, "sentencepiece.model")
         if not os.path.isfile(model_file) or not os.path.isfile(sp_file):
@@ -83,7 +98,8 @@ class M2M100Engine(BaseMTEngine):
             self.sp = None
 
     def is_available(self, src_lang: str, tgt_lang: str) -> bool:
-        if self.translator is None or self.sp is None:
+        ready = (self.translator is not None and self.sp is not None) or self._has_model_files()
+        if not ready:
             return False
         s = src_lang.lower().split("-")[0]
         t = tgt_lang.lower().split("-")[0]
@@ -103,6 +119,9 @@ class M2M100Engine(BaseMTEngine):
         tgt_tok = M2M100_LANG_MAP[t]
 
         with self._lock:
+            self._load_if_exists()
+            if self.translator is None or self.sp is None:
+                raise RuntimeError(f"M2M-100 không thể nạp mô hình từ {self.model_dir}.")
             tokens = self.sp.encode(clean_text, out_type=str)
             source_tokens = [src_tok] + tokens + ["</s>"]
             results = self.translator.translate_batch(

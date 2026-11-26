@@ -8,8 +8,7 @@ Trung ('zh'), Hàn ('ko'), Pháp ('fr'), Đức ('de'), Tây Ban Nha ('es'), Nga
 """
 
 import logging
-import requests
-from typing import Optional, Tuple
+from typing import Tuple
 from src.m5_mt.base_mt_engine import BaseMTEngine
 
 logger = logging.getLogger("DeepLEngine")
@@ -39,7 +38,18 @@ class DeepLTranslator(BaseMTEngine):
         super().__init__(engine_name="DeepL Free API", is_offline=False)
         self.api_key = api_key.strip() if api_key else ""
         self.endpoint = endpoint.rstrip("/")
-        self._session = requests.Session()
+        self._session_obj = None
+
+    @property
+    def _session(self):
+        if self._session_obj is None:
+            import requests
+            self._session_obj = requests.Session()
+        return self._session_obj
+
+    @_session.setter
+    def _session(self, val):
+        self._session_obj = val
 
     def set_credentials(self, api_key: str):
         self.api_key = api_key.strip() if api_key else ""
@@ -82,6 +92,7 @@ class DeepLTranslator(BaseMTEngine):
         }
 
         try:
+            import requests
             res = self._session.post(self.endpoint, headers=headers, data=data, timeout=4.0)
             if res.status_code != 200:
                 raise RuntimeError(f"DeepL API Lỗi [{res.status_code}]: {res.text}")

@@ -7,6 +7,7 @@ Hỗ trợ dịch trực tiếp hơn 200 ngôn ngữ mà không cần ngôn ng�
 kèm fallback sang AutoTokenizer nếu model dùng tokenizer JSON.
 """
 
+import importlib.util
 import os
 import logging
 import threading
@@ -16,24 +17,38 @@ from src.core.paths import get_nllb_model_dir
 
 logger = logging.getLogger("NLLBEngine")
 
-# Ánh xạ mã ngôn ngữ ISO 639-1 sang chuẩn FLORES-200 của NLLB-200
+# Ánh xạ mã ngôn ngữ ISO 639-1 sang chuẩn FLORES-200 của NLLB-200 (đối chiếu shared_vocabulary.txt)
 NLLB_LANG_MAP: Dict[str, str] = {
-    "vi": "vie_Latn",
-    "en": "eng_Latn",
-    "zh": "zho_Hans",
-    "ja": "jpn_Jpan",
-    "ko": "kor_Hang",
-    "fr": "fra_Latn",
-    "de": "deu_Latn",
-    "es": "spa_Latn",
-    "ru": "rus_Cyrl",
-    "th": "tha_Thai",
-    "id": "ind_Latn",
-    "it": "ita_Latn",
-    "pt": "por_Latn",
-    "ar": "arb_Arab",
-    "hi": "hin_Deva",
-    "nl": "nld_Latn",
+    "vi": "vie_Latn", "en": "eng_Latn", "zh": "zho_Hans", "zt": "zho_Hant",
+    "ja": "jpn_Jpan", "ko": "kor_Hang", "fr": "fra_Latn", "de": "deu_Latn",
+    "es": "spa_Latn", "ru": "rus_Cyrl", "af": "afr_Latn", "am": "amh_Ethi",
+    "ar": "arb_Arab", "as": "asm_Beng", "ay": "ayr_Latn", "az": "azj_Latn",
+    "ba": "bak_Cyrl", "be": "bel_Cyrl", "bg": "bul_Cyrl", "bn": "ben_Beng",
+    "bo": "bod_Tibt", "bs": "bos_Latn", "ca": "cat_Latn", "ceb": "ceb_Latn",
+    "cs": "ces_Latn", "cy": "cym_Latn", "da": "dan_Latn", "el": "ell_Grek",
+    "eo": "epo_Latn", "et": "est_Latn", "eu": "eus_Latn", "fa": "pes_Arab",
+    "fi": "fin_Latn", "fo": "fao_Latn", "ga": "gle_Latn", "gd": "gla_Latn",
+    "gl": "glg_Latn", "gn": "grn_Latn", "gu": "guj_Gujr", "ha": "hau_Latn",
+    "he": "heb_Hebr", "hi": "hin_Deva", "hr": "hrv_Latn", "ht": "hat_Latn",
+    "hu": "hun_Latn", "hy": "hye_Armn", "id": "ind_Latn", "ig": "ibo_Latn",
+    "is": "isl_Latn", "it": "ita_Latn", "jv": "jav_Latn", "jw": "jav_Latn",
+    "ka": "kat_Geor", "kk": "kaz_Cyrl", "km": "khm_Khmr", "kn": "kan_Knda",
+    "ky": "kir_Cyrl", "lb": "ltz_Latn", "ln": "lin_Latn", "lo": "lao_Laoo",
+    "lt": "lit_Latn", "lv": "lvs_Latn", "mg": "plt_Latn", "mi": "mri_Latn",
+    "mk": "mkd_Cyrl", "ml": "mal_Mlym", "mn": "khk_Cyrl", "mr": "mar_Deva",
+    "ms": "zsm_Latn", "mt": "mlt_Latn", "my": "mya_Mymr", "nb": "nob_Latn",
+    "ne": "npi_Deva", "nl": "nld_Latn", "nn": "nno_Latn", "no": "nob_Latn",
+    "oc": "oci_Latn", "om": "gaz_Latn", "or": "ory_Orya", "pa": "pan_Guru",
+    "pb": "por_Latn", "pl": "pol_Latn", "ps": "pbt_Arab", "pt": "por_Latn",
+    "qu": "quy_Latn", "ro": "ron_Latn", "sa": "san_Deva", "sd": "snd_Arab",
+    "si": "sin_Sinh", "sk": "slk_Latn", "sl": "slv_Latn", "sn": "sna_Latn",
+    "so": "som_Latn", "sq": "als_Latn", "sr": "srp_Cyrl", "st": "sot_Latn",
+    "su": "sun_Latn", "sv": "swe_Latn", "sw": "swh_Latn", "ta": "tam_Taml",
+    "te": "tel_Telu", "tg": "tgk_Cyrl", "th": "tha_Thai", "tk": "tuk_Latn",
+    "tl": "tgl_Latn", "tn": "tsn_Latn", "tr": "tur_Latn", "ts": "tso_Latn",
+    "tt": "tat_Cyrl", "uk": "ukr_Cyrl", "ur": "urd_Arab", "uz": "uzn_Latn",
+    "wo": "wol_Latn", "xh": "xho_Latn", "yi": "ydd_Hebr", "yo": "yor_Latn",
+    "yue": "yue_Hant", "zu": "zul_Latn",
 }
 
 
@@ -59,10 +74,29 @@ class NLLB200Engine(BaseMTEngine):
         self.sp = None
         self.tokenizer = None
         self._lock = threading.Lock()
-        self._load_if_exists()
+        self._load_attempted = False
+
+    def reload(self):
+        """Giải phóng mô hình NLLB-200 và cho phép nạp lại theo nhu cầu (lazy load)."""
+        with self._lock:
+            self.model_dir = str(get_nllb_model_dir())
+            self.translator = None
+            self.sp = None
+            self.tokenizer = None
+            self._load_attempted = False
+
+    def _has_model_files(self) -> bool:
+        model_file = os.path.join(self.model_dir, "model.bin")
+        if not os.path.isfile(model_file):
+            return False
+        if importlib.util.find_spec("ctranslate2") is None:
+            return False
+        return True
 
     def _load_if_exists(self):
-        """Khởi tạo mô hình nếu thư mục đã chứa model.bin."""
+        """Khởi tạo mô hình nếu thư mục đã chứa model.bin (chỉ nạp khi cần)."""
+        if self.translator is not None and (self.sp is not None or self.tokenizer is not None):
+            return
         model_file = os.path.join(self.model_dir, "model.bin")
         if not os.path.isfile(model_file):
             return
@@ -104,8 +138,9 @@ class NLLB200Engine(BaseMTEngine):
             self.tokenizer = None
 
     def is_available(self, src_lang: str, tgt_lang: str) -> bool:
-        """Kiểm tra mô hình đã nạp và cả 2 mã ngôn ngữ đều có trong từ điển NLLB."""
-        if self.translator is None or (self.sp is None and self.tokenizer is None):
+        """Kiểm tra mô hình đã sẵn sàng trên đĩa/RAM và cả 2 mã ngôn ngữ đều có trong NLLB."""
+        ready = (self.translator is not None and (self.sp is not None or self.tokenizer is not None)) or self._has_model_files()
+        if not ready:
             return False
 
         s = src_lang.lower().split("-")[0]
@@ -168,6 +203,10 @@ class NLLB200Engine(BaseMTEngine):
         query_text = clean_text
 
         with self._lock:
+            self._load_if_exists()
+            if self.translator is None or (self.sp is None and self.tokenizer is None):
+                raise RuntimeError(f"NLLB-200 không thể nạp mô hình từ {self.model_dir}.")
+
             if self.sp is not None:
                 tokens = self.sp.encode(query_text, out_type=str)
                 source_tokens = [src_nllb] + tokens + ["</s>"]

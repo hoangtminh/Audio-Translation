@@ -18,7 +18,7 @@ Tính năng an toàn ngôn ngữ (Language Compatibility Auto-Switch):
 
 import time
 import logging
-from typing import Tuple, Dict, Optional, List, Callable, Any
+from typing import Tuple, Dict, Optional, List, Callable
 
 from src.m5_mt.base_mt_engine import BaseMTEngine
 from src.m5_mt.marian_ct2_engine import MarianCTranslate2Engine
@@ -36,16 +36,17 @@ logger = logging.getLogger("TextTranslator")
 class TextTranslator:
     """
     Bộ điều phối và định tuyến dịch thuật thời gian thực đa tầng (Module M5):
+    - Mặc định ban đầu: "argos" (Offline qua CTranslate2, tự động bắc cầu qua 'en' hoặc fallback nếu chưa cài cặp).
     - Chế độ "auto" / "offline_first":
-        Kiểm tra Cache ➔ Argos (Offline) ➔ NLLB-200 ➔ DeepL ➔ Google API.
-    - Chế độ chọn đích danh ("argos", "nllb", "deepl", "google_api"):
+        Kiểm tra Cache ➔ Argos (Offline mặc định) ➔ MarianMT ➔ Bergamot ➔ NLLB-200 ➔ M2M-100 ➔ DeepL ➔ Google API.
+    - Chế độ chọn đích danh ("argos", "marian_ct2", "bergamot", "nllb", "m2m100", "deepl", "google_api"):
         Kiểm tra cặp ngôn ngữ có được hỗ trợ hay không. Nếu KHÔNG hỗ trợ, tự động chuyển sang model
         tốt nhất có hỗ trợ kèm thông báo rõ ràng cho người dùng.
     """
 
     def __init__(
         self,
-        mode: str = "auto",
+        mode: str = "argos",
         offline_model_dir: Optional[str] = None,
         deepl_key: Optional[str] = None,
         nllb_model_dir: Optional[str] = None,
@@ -54,10 +55,10 @@ class TextTranslator:
         self.mode = mode.lower().strip()
         self.enable_cache = enable_cache
 
-        # Khởi tạo Tầng 0: Cache đa cấp (RAM + SQLite DB)
-        self.cache = TranslationCache()
+        # Khởi tạo Tầng 0: Cache đa cấp (lazy nếu enable_cache=False)
+        self._cache: Optional[TranslationCache] = TranslationCache() if enable_cache else None
 
-        # Khởi tạo các Engine dịch thuật
+        # Khởi tạo các wrapper Engine (nhẹ, đều lazy-load mô hình/session khi thực sự gọi)
         self.marian = MarianCTranslate2Engine()
         self.bergamot = BergamotMTEngine()
         self.argos = ArgosMTEngine(models_dir=offline_model_dir)
@@ -84,6 +85,16 @@ class TextTranslator:
         self.last_used_engine: str = "Khởi tạo"
         self.session_history: List[dict] = []
         self._last_src_sentence: Optional[str] = None
+
+    @property
+    def cache(self) -> TranslationCache:
+        if self._cache is None:
+            self._cache = TranslationCache()
+        return self._cache
+
+    @cache.setter
+    def cache(self, val: Optional[TranslationCache]):
+        self._cache = val
 
     def set_mode(self, mode: str):
         """Thay đổi chế độ hoặc engine dịch thuật được chỉ định."""
@@ -125,12 +136,13 @@ class TextTranslator:
     def get_best_engine_for(self, src_lang: str, tgt_lang: str) -> Tuple[str, BaseMTEngine]:
         """
         Lựa chọn mô hình tốt nhất đáp ứng được cặp ngôn ngữ src -> tgt theo độ ưu tiên:
-        1. Argos (nếu đã có gói offline vi <-> en hoặc cặp tương ứng).
-        2. NLLB-200 (nếu đã tải mô hình ngoại tuyến 200+ ngôn ngữ).
-        3. DeepL (nếu cặp ngôn ngữ được hỗ trợ và có key).
-        4. Google Translate API (Fallback toàn năng luôn hỗ trợ).
+        1. Argos Translate (Mặc định Offline, trực tiếp hoặc bắc cầu qua 'en').
+        2. MarianMT CT2 / Bergamot (nếu đã cài đặt cặp chuyên biệt).
+        3. NLLB-200 / M2M-100 (nếu đã tải mô hình ngoại tuyến đa ngữ).
+        4. DeepL (nếu cặp ngôn ngữ được hỗ trợ và có key).
+        5. Google Translate API (Fallback toàn năng luôn hỗ trợ).
         """
-        priority_keys = ["marian_ct2", "bergamot", "nllb", "m2m100", "argos", "deepl", "google_api"]
+        priority_keys = ["argos", "marian_ct2", "bergamot", "nllb", "m2m100", "deepl", "google_api"]
         for key in priority_keys:
             eng = self.engines[key]
             try:
@@ -140,6 +152,20 @@ class TextTranslator:
                 continue
 
         return "google_api", self.google_api
+
+    def reload_models(self):
+        """Nạp lại toàn bộ các engine dịch offline từ đĩa sau khi cài/gỡ trong Modal."""
+        for eng in (self.argos, self.marian, self.nllb, self.m2m100):
+            if hasattr(eng, "reload"):
+                try:
+                    eng.reload()
+                except Exception as e:
+                    logger.warning(f"[M5 Translator] Lỗi reload {eng.engine_name}: {e}")
+        if hasattr(self.bergamot, "_refresh_installed"):
+            try:
+                self.bergamot._refresh_installed()
+            except Exception:
+                pass
 
     def ensure_model_downloaded(
         self,
@@ -165,7 +191,8 @@ class TextTranslator:
 
     def clear_cache(self):
         """Xóa toàn bộ cache RAM và SQLite DB."""
-        self.cache.clear()
+        if self._cache is not None:
+            self._cache.clear()
 
     @property
     def active_engine_name(self) -> str:
@@ -247,8 +274,10 @@ class TextTranslator:
         switched_from = ""
 
         if mode in ("auto", "offline_first"):
-            # Chế độ tự động đa tầng theo hiệu năng & chất lượng trực tiếp:
-            # MarianMT CT2 -> Bergamot -> NLLB-200 -> M2M-100 -> Argos -> DeepL -> Google API
+            # Chế độ tự động đa tầng (ưu tiên Argos mặc định trước khi xét các engine khác):
+            # Argos -> MarianMT CT2 -> Bergamot -> NLLB-200 -> M2M-100 -> DeepL -> Google API
+            if self.argos.is_available(s_lang, t_lang):
+                pipeline.append(("Argos Translate", self.argos))
             if self.marian.is_available(s_lang, t_lang):
                 pipeline.append(("MarianMT (CT2 INT8)", self.marian))
             if self.bergamot.is_available(s_lang, t_lang):
@@ -257,8 +286,6 @@ class TextTranslator:
                 pipeline.append(("NLLB-200 INT8", self.nllb))
             if self.m2m100.is_available(s_lang, t_lang):
                 pipeline.append(("M2M-100 418M", self.m2m100))
-            if self.argos.is_available(s_lang, t_lang):
-                pipeline.append(("Argos Translate", self.argos))
             if self.deepl.is_available(s_lang, t_lang):
                 pipeline.append(("DeepL Free API", self.deepl))
             pipeline.append(("Google Translate API", self.google_api))
