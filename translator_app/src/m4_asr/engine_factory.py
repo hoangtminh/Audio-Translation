@@ -4,7 +4,7 @@ Coordinates model loading and dynamic engine switching based on user settings an
 """
 
 import logging
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 from src.core.paths import (
     get_sherpa_zipformer_dir,
@@ -22,6 +22,11 @@ class ASREngineFactory:
     """Bộ điều phối nạp và quản lý vòng đời ASR Engine theo cấu hình."""
 
     _cached_engines: Dict[str, BaseASREngine] = {}
+
+    @classmethod
+    def clear_cache(cls):
+        """Xóa cache các ASR Engine đã nạp để buộc nạp lại model mới sau khi cài/gỡ."""
+        cls._cached_engines.clear()
 
     @classmethod
     def get_supported_engines(cls) -> Dict[str, str]:
@@ -74,7 +79,7 @@ class ASREngineFactory:
 
     @classmethod
     def _resolve_engine_key(cls, engine_name: str, src_lang: str) -> str:
-        lang = (src_lang or "vi").lower().strip()
+        lang = (src_lang or "vi").lower().split("-")[0].strip()
         if not engine_name or engine_name == "auto":
             # Chiến lược Auto:
             # Tiếng Việt -> Sherpa Zipformer Tiếng Việt
@@ -83,8 +88,11 @@ class ASREngineFactory:
             # Tiếng Anh -> Sherpa Zipformer Tiếng Anh chuyên biệt
             if lang == "en":
                 return "sherpa_zipformer_en"
-            # Đa ngôn ngữ (zh, ja, ko) -> Sherpa SenseVoice
-            return "sherpa_sensevoice"
+            # Nhóm Đông Á (zh, ja, ko, yue) -> Sherpa SenseVoice
+            if lang in ("zh", "ja", "ko", "yue", "zt"):
+                return "sherpa_sensevoice"
+            # Các ngôn ngữ châu Âu & còn lại (fr, de, es, ru, ...) -> Faster-Whisper
+            return "faster_whisper"
 
         if engine_name == "sherpa_zipformer" and lang == "en":
             return "sherpa_zipformer_en"
@@ -153,10 +161,15 @@ class ASREngineFactory:
         num_threads: int
     ) -> Optional[BaseASREngine]:
         """Thử lần lượt các engine dự phòng."""
-        if (src_lang or "").lower().startswith("en"):
+        lang = (src_lang or "vi").lower().split("-")[0].strip()
+        if lang.startswith("en"):
             chain = ["sherpa_zipformer_en", "sherpa_sensevoice", "faster_whisper", "sherpa_zipformer"]
-        else:
+        elif lang in ("zh", "ja", "ko", "yue", "zt"):
+            chain = ["sherpa_sensevoice", "funasr_onnx", "faster_whisper"]
+        elif lang == "vi":
             chain = ["sherpa_zipformer", "sherpa_sensevoice", "faster_whisper", "sherpa_zipformer_en"]
+        else:
+            chain = ["faster_whisper", "sherpa_sensevoice"]
         if failed_key in chain:
             chain.remove(failed_key)
 
