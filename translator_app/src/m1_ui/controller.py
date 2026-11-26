@@ -13,7 +13,7 @@ import logging
 import threading
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional, Callable, Dict, List, Tuple
+from typing import Optional, Callable, Dict, List
 
 logger = logging.getLogger("Controller")
 
@@ -30,6 +30,7 @@ from src.core.config import AppConfig
 from src.m2_capture.audio_capture import AudioCapture
 from src.m3_vad.vad import VoiceActivityDetector, SpeechSegment
 from src.m4_asr.whisper_asr import SpeechRecognizer
+from src.m4_asr.text_postprocessor import ASRTextPostProcessor
 from src.m5_mt.translator import TextTranslator
 from src.m6_tts.tts_engine import TextToSpeechEngine
 from src.m7_scheduler.playback_scheduler import PlaybackScheduler
@@ -105,6 +106,14 @@ class PipelineCoordinator:
             hf_token=self.config.asr.hf_token
         )
 
+        # M4.5: Chuẩn hóa dấu câu & viết hoa/thường đa ngữ (88 ngôn ngữ) sau ASR
+        self.asr_postprocessor = ASRTextPostProcessor(
+            mode=getattr(self.config.asr, "postprocess_mode", "auto"),
+            restore_punctuation=bool(getattr(self.config.asr, "restore_punctuation", True)),
+            restore_casing=bool(getattr(self.config.asr, "restore_casing", True)),
+            num_threads=getattr(self.config.asr, "num_threads", 2),
+        )
+
         # M5: Dịch văn bản đa tầng (Cache -> Offline -> Cloud Pro -> Fallback)
         self.translator = TextTranslator(
             mode=self.config.mt.engine,
@@ -149,7 +158,7 @@ class PipelineCoordinator:
         self.summary_manager = ConversationSummaryManager(
             summarizer=GeminiSummarizer(
                 api_key=getattr(self.config, "gemini_api_key", ""),
-                model=getattr(self.config, "gemini_model", "gemini-2.5-flash"),
+                model=getattr(self.config, "gemini_model", "gemini-flash-lite-latest"),
             ),
             interval_sec=getattr(self.config, "summary_interval_sec", 35),
             enabled=bool(getattr(self.config, "enable_auto_summary", True)),
@@ -676,6 +685,20 @@ class PipelineCoordinator:
                     self._set_status("Đang lắng nghe...", "streaming")
             return
 
+        # M4.5: Khôi phục dấu câu & viết hoa/thường đa ngữ (88 ngôn ngữ) trước UI, M5 MT & M9 Summary
+        postprocess_duration = 0.0
+        if hasattr(self, "asr_postprocessor") and self.asr_postprocessor:
+            t_post = time.perf_counter()
+            try:
+                src_text = self.asr_postprocessor.process(
+                    text=src_text,
+                    lang=self.config.src_lang,
+                    engine_name=self.asr.active_engine_name,
+                )
+            except Exception as e_post:
+                logger.warning(f"[Controller] Lỗi hậu xử lý câu ASR: {e_post}")
+            postprocess_duration = time.perf_counter() - t_post
+
         # M5: Dịch văn bản thời gian thực (Machine Translation)
         self._set_status("Đang dịch văn bản...", "processing")
         self._emit_partial("translating", src_text, session_id=session_id)
@@ -786,6 +809,7 @@ class PipelineCoordinator:
             "completed_at": time.strftime("%H:%M:%S"),
             "wait_time": round(segment.segmentation_wait_time, 3),
             "asr_duration": round(asr_duration, 3),
+            "asr_postprocess_duration": round(postprocess_duration, 3),
             "trans_duration": round(trans_duration, 3),
             "mt_engine": mt_engine_name,
             "tts_engine": getattr(self.tts, "active_engine_name", "TTS"),
@@ -900,6 +924,69 @@ class PipelineCoordinator:
         }
         text = sample_texts.get(target_lang, sample_texts["en"])
         self.play_tts_text(text, voice_id=target_voice, lang=target_lang, engine=target_engine)
+
+    def reload_installed_models(self):
+        """Nạp lại toàn bộ model VAD / ASR / MT / TTS từ đĩa sau khi cài hoặc gỡ gói ngôn ngữ."""
+        try:
+            if hasattr(self, "vad") and self.vad and hasattr(self.vad, "_init_silero_vad"):
+                if not getattr(self.vad, "is_silero_active", False):
+                    self.vad._init_silero_vad()
+        except Exception as e:
+            logger.warning(f"[Controller] Lỗi reload VAD: {e}")
+
+        try:
+            from src.m4_asr.engine_factory import ASREngineFactory
+            ASREngineFactory.clear_cache()
+            if hasattr(self, "asr") and self.asr:
+                self.asr._active_engine = None
+        except Exception as e:
+            logger.warning(f"[Controller] Lỗi reload ASR: {e}")
+
+        try:
+            if hasattr(self, "asr_postprocessor") and self.asr_postprocessor:
+                self.asr_postprocessor.reload()
+        except Exception as e:
+            logger.warning(f"[Controller] Lỗi reload ASRPostProcessor: {e}")
+
+        try:
+            if hasattr(self, "translator") and self.translator and hasattr(self.translator, "reload_models"):
+                self.translator.reload_models()
+        except Exception as e:
+            logger.warning(f"[Controller] Lỗi reload MT: {e}")
+
+        try:
+            if hasattr(self, "tts") and self.tts and hasattr(self.tts, "manager") and hasattr(self.tts.manager, "reload_models"):
+                self.tts.manager.reload_models()
+        except Exception as e:
+            logger.warning(f"[Controller] Lỗi reload TTS: {e}")
+
+    def warmup_async(self):
+        """Khởi động trước các mô hình đang chọn ở luồng nền sau khi UI đã hiển thị."""
+        if getattr(self.config, "mock_mode", False):
+            return
+
+        def _bg_warmup():
+            try:
+                if hasattr(self.asr, "ensure_loaded"):
+                    self.asr.ensure_loaded(language=self.config.src_lang)
+            except Exception as e:
+                logger.debug(f"[Warmup] Bỏ qua warmup ASR: {e}")
+            try:
+                if hasattr(self, "asr_postprocessor") and self.asr_postprocessor:
+                    if getattr(self.asr_postprocessor, "mode", "auto") != "off":
+                        with self.asr_postprocessor._lock:
+                            self.asr_postprocessor._ensure_loaded_locked()
+            except Exception as e:
+                logger.debug(f"[Warmup] Bỏ qua warmup PostProcessor: {e}")
+            try:
+                if hasattr(self, "translator") and self.translator and hasattr(self.translator, "argos"):
+                    mt_mode = getattr(self.translator, "mode", "argos")
+                    if mt_mode in ("argos", "auto", "offline_first"):
+                        self.translator.argos.is_available(self.config.src_lang, self.config.tgt_lang)
+            except Exception as e:
+                logger.debug(f"[Warmup] Bỏ qua warmup Argos: {e}")
+
+        threading.Thread(target=_bg_warmup, daemon=True, name="model_warmup").start()
 
 
 class ModelDownloadWorker(QThread):

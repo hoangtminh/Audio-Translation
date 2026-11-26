@@ -102,9 +102,15 @@ def main():
 
     coordinator = PipelineCoordinator(config)
 
-    # 8. Mở cửa sổ chính
+    # 8. Mở cửa sổ chính ngay lập tức và nạp trước model nặng ở luồng nền
     window = QtAudioTranslatorApp(coordinator)
     window.show()
+
+    try:
+        from PyQt6.QtCore import QTimer
+    except ImportError:
+        from PySide6.QtCore import QTimer
+    QTimer.singleShot(250, coordinator.warmup_async)
 
     sys.exit(app.exec())
 
