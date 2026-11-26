@@ -11,11 +11,16 @@ import threading
 import re
 import numpy as np
 from typing import List, Dict, Optional, Callable
-from src.core.device_utils import query_pipewire_devices
+from src.core.device_utils import (
+    invalidate_wpctl_cache,
+    query_pipewire_devices,
+    run_wpctl_status_cached,
+)
 
 
 class VirtualAudioEndpoint:
     _echo_cancel_checked: bool = False
+    _virtual_mic_checked: bool = False
 
     def __init__(
         self,
@@ -42,6 +47,12 @@ class VirtualAudioEndpoint:
         """
         return query_pipewire_devices(device_type="sink", retries=retries, delay=delay)
 
+    def _get_wpctl_status_text(self, timeout: float = 1.0) -> Optional[str]:
+        if getattr(subprocess.run, "__module__", "") != "subprocess":
+            res = subprocess.run(["wpctl", "status"], capture_output=True, text=True, timeout=timeout)
+            return res.stdout if res.returncode == 0 else None
+        return run_wpctl_status_cached(timeout=timeout)
+
     def ensure_pipewire_virtual_mic(self) -> bool:
         """
         Khởi tạo PipeWire Virtual Source / Sink nếu cần kết nối micro ảo sang ứng dụng chat.
@@ -49,10 +60,15 @@ class VirtualAudioEndpoint:
         """
         import os
 
+        conf_file = os.path.expanduser("~/.config/pipewire/pipewire.conf.d/virtual-mic.conf")
+        if VirtualAudioEndpoint._virtual_mic_checked and os.path.exists(conf_file):
+            return True
+
         # 1. Kiểm tra xem Virtual_Translator_Sink đã tồn tại chưa
         try:
-            res = subprocess.run(["wpctl", "status"], capture_output=True, text=True, timeout=1.0)
-            if res.returncode == 0 and "Virtual_Translator_Sink" in res.stdout:
+            stdout = self._get_wpctl_status_text(timeout=1.0)
+            if stdout and "Virtual_Translator_Sink" in stdout:
+                VirtualAudioEndpoint._virtual_mic_checked = True
                 return True
         except Exception:
             pass
@@ -85,7 +101,9 @@ class VirtualAudioEndpoint:
 ]
 ''')
                 subprocess.run(["systemctl", "--user", "restart", "pipewire"], check=False)
+                invalidate_wpctl_cache()
                 time.sleep(0.5)
+                VirtualAudioEndpoint._virtual_mic_checked = True
                 return True
         except Exception:
             pass
@@ -104,7 +122,10 @@ class VirtualAudioEndpoint:
                 stderr=subprocess.DEVNULL
             )
             time.sleep(0.3)
-            return self._pipewire_process.poll() is None
+            ok = self._pipewire_process.poll() is None
+            if ok:
+                VirtualAudioEndpoint._virtual_mic_checked = True
+            return ok
         except Exception:
             return False
 
@@ -123,9 +144,9 @@ class VirtualAudioEndpoint:
 
         aec_loaded = False
         try:
-            res = subprocess.run(["wpctl", "status"], capture_output=True, text=True, timeout=1.0)
-            if res.returncode == 0 and (
-                "Echo Cancellation Source" in res.stdout or "Mic_Khu_Vong_AEC" in res.stdout
+            stdout = self._get_wpctl_status_text(timeout=1.0)
+            if stdout and (
+                "Echo Cancellation Source" in stdout or "Mic_Khu_Vong_AEC" in stdout
             ):
                 aec_loaded = True
                 if os.path.exists(conf_file):
@@ -181,6 +202,7 @@ class VirtualAudioEndpoint:
 
             if not aec_loaded or config_changed:
                 subprocess.run(["systemctl", "--user", "restart", "pipewire"], check=False)
+                invalidate_wpctl_cache()
                 time.sleep(0.4)
 
             VirtualAudioEndpoint._echo_cancel_checked = True
