@@ -400,7 +400,7 @@ if PYQT6_AVAILABLE:
 
             summarizer = GeminiSummarizer(
                 api_key=key,
-                model=getattr(self.config, "gemini_model", "gemini-2.5-flash"),
+                model=getattr(self.config, "gemini_model", "gemini-flash-lite-latest"),
             )
             ok, msg = summarizer.test_connection()
             self.btn_gemini_test.setEnabled(True)

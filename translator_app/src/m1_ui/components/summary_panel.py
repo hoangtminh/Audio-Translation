@@ -9,7 +9,7 @@ try:
     from PyQt6.QtCore import Qt, pyqtSignal as Signal
     from PyQt6.QtGui import QFont
     from qfluentwidgets import (
-        CardWidget, StrongBodyLabel, TransparentToolButton,
+        CardWidget, StrongBodyLabel, TransparentToolButton, SwitchButton,
         FluentIcon as FIF, InfoBar, InfoBarPosition
     )
     PYQT6_AVAILABLE = True
@@ -21,7 +21,7 @@ except ImportError:
         from PySide6.QtCore import Qt, Signal
         from PySide6.QtGui import QFont
         from qfluentwidgets import (
-            CardWidget, StrongBodyLabel, TransparentToolButton,
+            CardWidget, StrongBodyLabel, TransparentToolButton, SwitchButton,
             FluentIcon as FIF, InfoBar, InfoBarPosition
         )
         PYQT6_AVAILABLE = True
@@ -36,6 +36,7 @@ if PYQT6_AVAILABLE:
         """Thẻ hiển thị tóm tắt nội dung chính hội thoại theo chu kỳ 30-45s."""
 
         summarize_now_clicked = Signal()
+        auto_summary_toggled = Signal(bool)
 
         def __init__(self, parent=None):
             super().__init__(parent)
@@ -67,7 +68,15 @@ if PYQT6_AVAILABLE:
 
             hdr.addStretch(1)
 
-            self.btn_summarize_now = TransparentToolButton(FIF.SYNC, self)
+            self.switch_auto_summary = SwitchButton(self)
+            self.switch_auto_summary.setOnText("Tự động")
+            self.switch_auto_summary.setOffText("Tắt")
+            self.switch_auto_summary.setChecked(True)
+            self.switch_auto_summary.setToolTip("Bật / tắt chế độ tự động tóm tắt hội thoại định kỳ")
+            self.switch_auto_summary.checkedChanged.connect(self._on_auto_summary_toggled)
+            hdr.addWidget(self.switch_auto_summary)
+
+            self.btn_summarize_now = TransparentToolButton(FIF.QUICK_NOTE, self)
             self.btn_summarize_now.setFixedSize(26, 26)
             self.btn_summarize_now.setToolTip("Tóm tắt ngay các câu thoại hiện có")
             self.btn_summarize_now.clicked.connect(self.summarize_now_clicked.emit)
@@ -99,6 +108,19 @@ if PYQT6_AVAILABLE:
             f_body.setPixelSize(12)
             self.txt_summary.setFont(f_body)
             root.addWidget(self.txt_summary)
+
+        def _on_auto_summary_toggled(self, checked: bool):
+            self.set_status("Chờ câu thoại..." if checked else "Đã tắt tự động tóm tắt", "idle" if checked else "skipped")
+            self.auto_summary_toggled.emit(bool(checked))
+
+        def set_auto_summary_enabled(self, enabled: bool):
+            self.switch_auto_summary.blockSignals(True)
+            self.switch_auto_summary.setChecked(bool(enabled))
+            self.switch_auto_summary.blockSignals(False)
+            if not enabled:
+                self.set_status("Đã tắt tự động tóm tắt", "skipped")
+            elif self.lbl_status.text() == "Đã tắt tự động tóm tắt":
+                self.set_status("Chờ câu thoại...", "idle")
 
         def _toggle_collapse(self):
             self._collapsed = not self._collapsed

@@ -35,12 +35,21 @@ class GeminiSummarizer:
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model: str = "gemini-2.5-flash",
+        model: str = "gemini-flash-lite-latest",
         timeout: float = 15.0,
     ):
         self._explicit_key = (api_key or "").strip()
-        self.model = (model or "gemini-2.5-flash").strip()
+        self.model = (model or "gemini-flash-lite-latest").strip()
         self.timeout = float(timeout)
+        self._session: Optional[requests.Session] = None
+
+    def _post(self, url: str, **kwargs):
+        """Tái sử dụng HTTP keep-alive session khi chạy thật, giữ tương thích mock `requests.post`."""
+        if getattr(requests.post, "__module__", "") != "requests.api":
+            return requests.post(url, **kwargs)
+        if self._session is None:
+            self._session = requests.Session()
+        return self._session.post(url, **kwargs)
 
     def get_api_key(self) -> str:
         """Lấy Gemini API Key từ tham số truyền vào hoặc OS Keyring."""
@@ -51,9 +60,10 @@ class GeminiSummarizer:
     def set_api_key(self, api_key: str) -> None:
         self._explicit_key = (api_key or "").strip()
 
-    def _endpoint(self) -> str:
+    def _endpoint(self, model_name: Optional[str] = None) -> str:
         base = DefaultEndpoints.GEMINI_API_BASE.rstrip("/")
-        return f"{base}/models/{self.model}:generateContent"
+        target_model = (model_name or self.model or "gemini-flash-lite-latest").strip()
+        return f"{base}/models/{target_model}:generateContent"
 
     def _call_generate_content(self, prompt: str, temperature: float = 0.2, max_tokens: int = 512) -> str:
         api_key = self.get_api_key()
@@ -67,12 +77,23 @@ class GeminiSummarizer:
                 "maxOutputTokens": max_tokens,
             },
         }
-        resp = requests.post(
+        resp = self._post(
             self._endpoint(),
             params={"key": api_key},
             json=payload,
             timeout=self.timeout,
         )
+
+        # Nếu model cũ bị Google gỡ/404, tự động fallback sang gemini-flash-lite-latest
+        if resp.status_code == 404 and self.model != "gemini-flash-lite-latest":
+            logger.warning(f"[GeminiSummary] Model {self.model} trả về 404, chuyển sang gemini-flash-lite-latest.")
+            self.model = "gemini-flash-lite-latest"
+            resp = self._post(
+                self._endpoint(self.model),
+                params={"key": api_key},
+                json=payload,
+                timeout=self.timeout,
+            )
 
         if resp.status_code == 400:
             raise RuntimeError(f"Yêu cầu không hợp lệ (HTTP 400): {resp.text[:200]}")
