@@ -8,13 +8,11 @@ Cơ chế quản lý cấu hình đạt chuẩn xuất bản ứng dụng Deskto
    và Secret Keys (lưu trong OS Keyring / .secrets.json qua SecretManager).
 """
 
-import os
 import json
 import logging
-from pathlib import Path
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional
-from src.core.paths import get_user_config_path, get_user_config_dir, get_user_cache_dir
+from src.core.paths import get_user_config_path, get_user_cache_dir
 from src.core.secret_manager import SecretManager
 
 logger = logging.getLogger("AppConfig")
@@ -64,6 +62,9 @@ class ASRConfig:
     compute_type: str = "int8"
     beam_size: int = 1
     num_threads: int = 2
+    postprocess_mode: str = "auto"    # "auto" | "always" | "off" (khôi phục dấu câu & hoa/thường đa ngữ)
+    restore_punctuation: bool = True
+    restore_casing: bool = True
     download_root: Optional[str] = None  # Thư mục lưu cache model (~/.cache/...)
     hf_token: Optional[str] = None       # Hugging Face Access Token
 
@@ -76,7 +77,7 @@ class ASRConfig:
 
 @dataclass
 class MTConfig:
-    engine: str = "auto"              # "auto" | "argos" | "nllb" | "deepl" | "google_api"
+    engine: str = "argos"             # Mặc định "argos" | "auto" | "marian_ct2" | "bergamot" | "nllb" | "m2m100" | "deepl" | "google_api"
     deepl_key: str = ""               # DeepL Free API Key (lưu trong OS Keyring)
     nllb_model_dir: Optional[str] = None
     offline_model_dir: Optional[str] = None
@@ -89,7 +90,7 @@ class MTConfig:
 
 
 # -------------------------------------------------------------------------
-# Danh mục 101 ngôn ngữ toàn cầu được DeepL API v2 hỗ trợ đầy đủ
+# Danh mục ngôn ngữ đầy đủ theo các nhóm module (Whisper, Argos, NLLB, M2M, DeepL, TTS)
 # -------------------------------------------------------------------------
 DEEPL_ALL_LANGUAGES: List[str] = [
     # 9 ngôn ngữ tiêu chuẩn của hệ thống
@@ -104,6 +105,121 @@ DEEPL_ALL_LANGUAGES: List[str] = [
     "su", "sv", "sw", "ta", "te", "tg", "th", "tk", "tl", "tn", "tr", "ts",
     "tt", "uk", "ur", "uz", "wo", "xh", "yi", "zu"
 ]
+
+EXTRA_MODULE_LANGUAGE_NAMES: Dict[str, str] = {
+    "am": "አማርኛ (Amharic)",
+    "ast": "Asturianu (Asturian)",
+    "bo": "བོད་སྐད་ (Tibetan)",
+    "ceb": "Cebuano",
+    "ff": "Fulfulde (Fula)",
+    "fo": "Føroyskt (Faroese)",
+    "fy": "Frysk (Western Frisian)",
+    "gd": "Gàidhlig (Scottish Gaelic)",
+    "haw": "ʻŌlelo Hawaiʻi (Hawaiian)",
+    "ilo": "Ilokano",
+    "km": "ភាសាខ្មែរ (Khmer)",
+    "kn": "ಕನ್ನಡ (Kannada)",
+    "lg": "Luganda (Ganda)",
+    "lo": "ພາສາລາວ (Lao)",
+    "nn": "Norsk (nynorsk)",
+    "no": "Norsk (Norwegian)",
+    "ns": "Sesotho sa Leboa (Northern Sotho)",
+    "or": "ଓଡ଼ିଆ (Odia)",
+    "pb": "Português (Brasil)",
+    "sd": "سنڌي (Sindhi)",
+    "si": "සිංහල (Sinhala)",
+    "sn": "chiShona (Shona)",
+    "so": "Soomaali (Somali)",
+    "ss": "siSwati (Swati)",
+    "yo": "Yorùbá",
+    "yue": "粵語 (Cantonese)",
+    "zt": "中文繁體 (Traditional Chinese)",
+}
+
+# Danh sách ngôn ngữ thực tế theo từng engine/thư viện
+FASTER_WHISPER_LANGUAGES: List[str] = [
+    "vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru",
+    "af", "am", "ar", "as", "az", "ba", "be", "bg", "bn", "bo", "br", "bs",
+    "ca", "cs", "cy", "da", "el", "et", "eu", "fa", "fi", "fo", "gl", "gu",
+    "ha", "haw", "he", "hi", "hr", "ht", "hu", "hy", "id", "is", "it", "jv",
+    "ka", "kk", "km", "kn", "la", "lb", "ln", "lo", "lt", "lv", "mg", "mi",
+    "mk", "ml", "mn", "mr", "ms", "mt", "my", "ne", "nl", "nn", "no", "oc",
+    "pa", "pl", "ps", "pt", "ro", "sa", "sd", "si", "sk", "sl", "sn", "so",
+    "sq", "sr", "su", "sv", "sw", "ta", "te", "tg", "th", "tk", "tl", "tr",
+    "tt", "uk", "ur", "uz", "yi", "yo", "yue",
+]
+
+ARGOS_SUPPORTED_LANGUAGES: List[str] = [
+    "vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru",
+    "ar", "az", "bg", "bn", "ca", "cs", "da", "el", "eo", "et", "eu", "fa",
+    "fi", "ga", "gl", "he", "hi", "hu", "id", "it", "ky", "lt", "lv", "ms",
+    "nb", "nl", "pb", "pl", "pt", "ro", "sk", "sl", "sq", "sv", "sw", "th",
+    "tl", "tr", "uk", "ur", "zt",
+]
+
+NLLB_SUPPORTED_LANGUAGES: List[str] = [
+    "vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru",
+    "af", "am", "ar", "as", "ay", "az", "ba", "be", "bg", "bn", "bo", "bs",
+    "ca", "ceb", "cs", "cy", "da", "el", "eo", "et", "eu", "fa", "fi", "fo",
+    "ga", "gd", "gl", "gn", "gu", "ha", "he", "hi", "hr", "ht", "hu", "hy",
+    "id", "ig", "is", "it", "jv", "ka", "kk", "km", "kn", "ky", "lb", "ln",
+    "lo", "lt", "lv", "mg", "mi", "mk", "ml", "mn", "mr", "ms", "mt", "my",
+    "nb", "ne", "nl", "nn", "no", "oc", "om", "pa", "pb", "pl", "ps", "pt",
+    "qu", "ro", "sa", "sd", "si", "sk", "sl", "sn", "so", "sq", "sr", "st",
+    "su", "sv", "sw", "ta", "te", "tg", "th", "tk", "tl", "tn", "tr", "ts",
+    "tt", "uk", "ur", "uz", "wo", "xh", "yi", "yo", "yue", "zt", "zu",
+]
+
+M2M100_SUPPORTED_LANGUAGES: List[str] = [
+    "vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru",
+    "af", "am", "ar", "ast", "az", "ba", "be", "bg", "bn", "br", "bs", "ca", "ceb",
+    "cs", "cy", "da", "el", "et", "fa", "ff", "fi", "fy", "ga", "gd", "gl", "gu",
+    "ha", "he", "hi", "hr", "ht", "hu", "hy", "id", "ig", "ilo", "is", "it", "jv",
+    "ka", "kk", "km", "kn", "lb", "lg", "ln", "lo", "lt", "lv", "mg", "mk", "ml",
+    "mn", "mr", "ms", "my", "nb", "ne", "nl", "no", "ns", "oc", "or", "pa", "pb",
+    "pl", "ps", "pt", "ro", "sd", "si", "sk", "sl", "so", "sq", "sr", "ss", "su",
+    "sv", "sw", "ta", "th", "tl", "tn", "tr", "uk", "ur", "uz", "wo", "xh", "yi",
+    "yo", "zt", "zu",
+]
+
+BERGAMOT_SUPPORTED_LANGUAGES: List[str] = [
+    "en", "fr", "de", "es", "ru", "bg", "ca", "cs", "da", "el", "et", "eu",
+    "fa", "fi", "gl", "he", "hi", "hr", "hu", "id", "is", "it", "ja", "ko",
+    "lt", "lv", "nb", "nl", "pl", "pt", "ro", "sk", "sl", "sq", "sr", "sv",
+    "tr", "uk", "vi", "zh",
+]
+
+KOKORO_SUPPORTED_LANGUAGES: List[str] = ["en", "ja", "zh", "fr", "es", "it", "pt", "hi"]
+
+EDGE_TTS_SUPPORTED_LANGUAGES: List[str] = [
+    "vi", "en", "ja", "zh", "zt", "yue", "ko", "fr", "de", "es", "ru",
+    "af", "am", "ar", "az", "bg", "bn", "bs", "ca", "cs", "cy", "da", "el",
+    "et", "fa", "fi", "ga", "gl", "gu", "he", "hi", "hr", "hu", "id", "is",
+    "it", "jv", "ka", "kk", "km", "kn", "lo", "lt", "lv", "mk", "ml", "mn",
+    "mr", "ms", "mt", "my", "nb", "no", "ne", "nl", "pb", "pl", "ps", "pt",
+    "ro", "si", "sk", "sl", "so", "sq", "sr", "su", "sv", "sw", "ta", "te",
+    "th", "tl", "tr", "uk", "ur", "uz", "zu",
+]
+
+GOOGLE_TTS_SUPPORTED_LANGUAGES: List[str] = [
+    "vi", "en", "ja", "zh", "zt", "yue", "ko", "fr", "de", "es", "ru",
+    "af", "ar", "bg", "bn", "ca", "cs", "da", "el", "et", "eu", "fi", "gl",
+    "gu", "he", "hi", "hr", "hu", "id", "is", "it", "kn", "lt", "lv", "ml",
+    "mr", "ms", "nb", "nl", "pa", "pb", "pl", "pt", "ro", "sk", "sr", "sv",
+    "ta", "te", "th", "tl", "tr", "uk", "ur",
+]
+
+ELEVENLABS_SUPPORTED_LANGUAGES: List[str] = [
+    "vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru",
+    "ar", "bg", "cs", "da", "el", "fi", "hi", "hr", "hu", "id", "it",
+    "ms", "nb", "nl", "pl", "pt", "ro", "sk", "sv", "ta", "tl", "tr", "uk",
+]
+
+ALL_SUPPORTED_LANGUAGE_CODES: List[str] = list(
+    dict.fromkeys(
+        list(DEEPL_ALL_LANGUAGES) + list(EXTRA_MODULE_LANGUAGE_NAMES.keys())
+    )
+)
 
 DEEPL_LANGUAGE_NAMES: Dict[str, str] = {
     "vi": "Tiếng Việt", "en": "English", "ja": "日本語 (Japanese)",
@@ -141,16 +257,66 @@ DEEPL_LANGUAGE_NAMES: Dict[str, str] = {
     "uz": "Oʻzbekcha (Uzbek)", "wo": "Wolof", "xh": "isiXhosa (Xhosa)",
     "yi": "ייִדיש (Yiddish)", "zu": "isiZulu (Zulu)",
 }
+ALL_LANGUAGE_NAMES = {**DEEPL_LANGUAGE_NAMES, **EXTRA_MODULE_LANGUAGE_NAMES}
+
+EDGE_TTS_DEFAULT_VOICES: Dict[str, Dict[str, str]] = {
+    "vi": {"id": "vi-VN-HoaiMyNeural", "name": "Edge-TTS - Hoài My (Nữ chuẩn)", "gender": "Female"},
+    "en": {"id": "en-US-AriaNeural", "name": "Edge-TTS - Aria (US Nữ)", "gender": "Female"},
+    "ja": {"id": "ja-JP-NanamiNeural", "name": "Edge-TTS - Nanami (Nữ)", "gender": "Female"},
+    "zh": {"id": "zh-CN-XiaoxiaoNeural", "name": "Edge-TTS - Xiaoxiao (Nữ)", "gender": "Female"},
+    "zt": {"id": "zh-TW-HsiaoChenNeural", "name": "Edge-TTS - HsiaoChen (TW Nữ)", "gender": "Female"},
+    "yue": {"id": "zh-HK-HiuMaanNeural", "name": "Edge-TTS - HiuMaan (HK Nữ)", "gender": "Female"},
+    "ko": {"id": "ko-KR-SunHiNeural", "name": "Edge-TTS - SunHi (Nữ)", "gender": "Female"},
+    "fr": {"id": "fr-FR-DeniseNeural", "name": "Edge-TTS - Denise (Nữ)", "gender": "Female"},
+    "de": {"id": "de-DE-KatjaNeural", "name": "Edge-TTS - Katja (Nữ)", "gender": "Female"},
+    "es": {"id": "es-ES-ElviraNeural", "name": "Edge-TTS - Elvira (Nữ)", "gender": "Female"},
+    "ru": {"id": "ru-RU-SvetlanaNeural", "name": "Edge-TTS - Svetlana (Nữ)", "gender": "Female"},
+    "ar": {"id": "ar-SA-ZariyahNeural", "name": "Edge-TTS - Zariyah (Arabic)", "gender": "Female"},
+    "bn": {"id": "bn-BD-NabanitaNeural", "name": "Edge-TTS - Nabanita (Bengali)", "gender": "Female"},
+    "bg": {"id": "bg-BG-KalinaNeural", "name": "Edge-TTS - Kalina (Bulgarian)", "gender": "Female"},
+    "ca": {"id": "ca-ES-JoanaNeural", "name": "Edge-TTS - Joana (Catalan)", "gender": "Female"},
+    "cs": {"id": "cs-CZ-VlastaNeural", "name": "Edge-TTS - Vlasta (Czech)", "gender": "Female"},
+    "da": {"id": "da-DK-ChristelNeural", "name": "Edge-TTS - Christel (Danish)", "gender": "Female"},
+    "el": {"id": "el-GR-AthinaNeural", "name": "Edge-TTS - Athina (Greek)", "gender": "Female"},
+    "fi": {"id": "fi-FI-NooraNeural", "name": "Edge-TTS - Noora (Finnish)", "gender": "Female"},
+    "he": {"id": "he-IL-HilaNeural", "name": "Edge-TTS - Hila (Hebrew)", "gender": "Female"},
+    "hi": {"id": "hi-IN-SwaraNeural", "name": "Edge-TTS - Swara (Hindi)", "gender": "Female"},
+    "hr": {"id": "hr-HR-GabrijelaNeural", "name": "Edge-TTS - Gabrijela (Croatian)", "gender": "Female"},
+    "hu": {"id": "hu-HU-NoemiNeural", "name": "Edge-TTS - Noemi (Hungarian)", "gender": "Female"},
+    "id": {"id": "id-ID-GadisNeural", "name": "Edge-TTS - Gadis (Indonesian)", "gender": "Female"},
+    "it": {"id": "it-IT-ElsaNeural", "name": "Edge-TTS - Elsa (Italian)", "gender": "Female"},
+    "km": {"id": "km-KH-SreymomNeural", "name": "Edge-TTS - Sreymom (Khmer)", "gender": "Female"},
+    "lo": {"id": "lo-LA-KeomanyNeural", "name": "Edge-TTS - Keomany (Lao)", "gender": "Female"},
+    "ms": {"id": "ms-MY-YasminNeural", "name": "Edge-TTS - Yasmin (Malay)", "gender": "Female"},
+    "my": {"id": "my-MM-NilarNeural", "name": "Edge-TTS - Nilar (Burmese)", "gender": "Female"},
+    "nb": {"id": "nb-NO-PernilleNeural", "name": "Edge-TTS - Pernille (Norwegian)", "gender": "Female"},
+    "no": {"id": "nb-NO-PernilleNeural", "name": "Edge-TTS - Pernille (Norwegian)", "gender": "Female"},
+    "nl": {"id": "nl-NL-ColetteNeural", "name": "Edge-TTS - Colette (Dutch)", "gender": "Female"},
+    "pb": {"id": "pt-BR-FranciscaNeural", "name": "Edge-TTS - Francisca (PT-BR)", "gender": "Female"},
+    "pl": {"id": "pl-PL-ZofiaNeural", "name": "Edge-TTS - Zofia (Polish)", "gender": "Female"},
+    "pt": {"id": "pt-PT-RaquelNeural", "name": "Edge-TTS - Raquel (Portuguese)", "gender": "Female"},
+    "ro": {"id": "ro-RO-AlinaNeural", "name": "Edge-TTS - Alina (Romanian)", "gender": "Female"},
+    "sk": {"id": "sk-SK-ViktoriaNeural", "name": "Edge-TTS - Viktoria (Slovak)", "gender": "Female"},
+    "sl": {"id": "sl-SI-PetraNeural", "name": "Edge-TTS - Petra (Slovenian)", "gender": "Female"},
+    "sr": {"id": "sr-RS-SophieNeural", "name": "Edge-TTS - Sophie (Serbian)", "gender": "Female"},
+    "sv": {"id": "sv-SE-SofieNeural", "name": "Edge-TTS - Sofie (Swedish)", "gender": "Female"},
+    "ta": {"id": "ta-IN-PallaviNeural", "name": "Edge-TTS - Pallavi (Tamil)", "gender": "Female"},
+    "th": {"id": "th-TH-PremwadeeNeural", "name": "Edge-TTS - Premwadee (Thai)", "gender": "Female"},
+    "tl": {"id": "fil-PH-BlessicaNeural", "name": "Edge-TTS - Blessica (Filipino)", "gender": "Female"},
+    "tr": {"id": "tr-TR-EmelNeural", "name": "Edge-TTS - Emel (Turkish)", "gender": "Female"},
+    "uk": {"id": "uk-UA-PolinaNeural", "name": "Edge-TTS - Polina (Ukrainian)", "gender": "Female"},
+    "ur": {"id": "ur-PK-UzmaNeural", "name": "Edge-TTS - Uzma (Urdu)", "gender": "Female"},
+}
 
 
 @dataclass
 class LanguageVoiceConfig:
     """
     Cấu hình quản lý tập trung toàn bộ các ngôn ngữ, mô hình và giọng đọc hỗ trợ.
-    - Ánh xạ theo tên model (ASR & MT) để hiển thị đúng tập ngôn ngữ khả dụng.
-    - Ánh xạ Voice Map đầy đủ cho tất cả các ngôn ngữ được hỗ trợ.
+    - Ánh xạ đầy đủ tất cả ngôn ngữ khả dụng theo từng nhóm module (ASR, MT, TTS).
+    - Argos Translate là engine MT mặc định ban đầu (hỗ trợ trực tiếp hoặc bắc cầu qua 'en').
     """
-    # 1. Toàn bộ ngôn ngữ được hệ thống hỗ trợ chuẩn hóa (9 core + 92 mở rộng)
+    # 1. Toàn bộ ngôn ngữ được hệ thống hỗ trợ chuẩn hóa (9 core + tất cả ngôn ngữ mở rộng từ các module)
     SUPPORTED_LANGUAGES: Dict[str, str] = field(default_factory=lambda: {
         "vi": "Tiếng Việt",
         "en": "English",
@@ -161,7 +327,7 @@ class LanguageVoiceConfig:
         "de": "Deutsch (German)",
         "es": "Español (Spanish)",
         "ru": "Русский (Russian)",
-        **{c: name for c, name in DEEPL_LANGUAGE_NAMES.items()
+        **{c: name for c, name in ALL_LANGUAGE_NAMES.items()
            if c not in ("vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru")}
     })
 
@@ -177,76 +343,76 @@ class LanguageVoiceConfig:
         "es": "Español (es)",
         "ru": "Русский (ru)",
         **{c: f"{name} ({c})" if f"({c})" not in name else name
-           for c, name in DEEPL_LANGUAGE_NAMES.items()
+           for c, name in ALL_LANGUAGE_NAMES.items()
            if c not in ("vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru")}
     })
 
-    # 2. Ánh xạ các ngôn ngữ được hỗ trợ theo từng mô hình dịch thuật (MT - Module M5)
+    # 2. Ánh xạ đầy đủ các ngôn ngữ có thể hỗ trợ theo từng mô hình dịch thuật (MT - Module M5)
     MT_MODEL_LANGUAGES: Dict[str, List[str]] = field(default_factory=lambda: {
-        "auto": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "marian_ct2": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "bergamot": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "argos": ["vi", "en", "fr", "de", "es", "ja", "zh", "ko"],
-        "nllb": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "m2m100": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "argos": list(ARGOS_SUPPORTED_LANGUAGES),
+        "auto": list(ALL_SUPPORTED_LANGUAGE_CODES),
+        "marian_ct2": list(ALL_SUPPORTED_LANGUAGE_CODES),
+        "bergamot": list(BERGAMOT_SUPPORTED_LANGUAGES),
+        "nllb": list(NLLB_SUPPORTED_LANGUAGES),
+        "m2m100": list(M2M100_SUPPORTED_LANGUAGES),
         "deepl": list(DEEPL_ALL_LANGUAGES),
-        "google_api": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "google_api": list(ALL_SUPPORTED_LANGUAGE_CODES),
     })
 
-    # 3. Ánh xạ các ngôn ngữ được hỗ trợ theo từng mô hình nhận diện giọng nói (ASR - Module M4)
+    # 3. Ánh xạ đầy đủ các ngôn ngữ theo từng mô hình nhận diện giọng nói (ASR - Module M4)
     ASR_MODEL_LANGUAGES: Dict[str, List[str]] = field(default_factory=lambda: {
-        "auto": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "auto": list(dict.fromkeys(["vi", "en"] + FASTER_WHISPER_LANGUAGES + ["zt"])),
         "sherpa_zipformer": ["vi"],                                   # Chuyên biệt tiếng Việt RNN-T
         "sherpa_zipformer_en": ["en"],                                # Chuyên biệt tiếng Anh RNN-T
-        "sherpa_sensevoice": ["zh", "en", "ja", "ko", "vi"],
-        "faster_whisper": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "funasr_onnx": ["zh", "en", "ja", "ko"],
+        "sherpa_sensevoice": ["zh", "en", "ja", "ko", "vi", "yue"],
+        "faster_whisper": list(FASTER_WHISPER_LANGUAGES),             # 100 ngôn ngữ Whisper
+        "funasr_onnx": ["zh", "en", "ja", "ko", "yue"],
     })
 
     # 4. Ánh xạ tổng hợp theo tên model (Model Name -> Danh sách mã ngôn ngữ hỗ trợ)
     MODEL_SUPPORTED_LANGUAGES: Dict[str, List[str]] = field(default_factory=lambda: {
         # MT Engines
-        "auto": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "marian_ct2": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "bergamot": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "argos": ["vi", "en", "fr", "de", "es", "ja", "zh", "ko"],
-        "nllb": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "m2m100": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "argos": list(ARGOS_SUPPORTED_LANGUAGES),
+        "auto": list(ALL_SUPPORTED_LANGUAGE_CODES),
+        "marian_ct2": list(ALL_SUPPORTED_LANGUAGE_CODES),
+        "bergamot": list(BERGAMOT_SUPPORTED_LANGUAGES),
+        "nllb": list(NLLB_SUPPORTED_LANGUAGES),
+        "m2m100": list(M2M100_SUPPORTED_LANGUAGES),
         "deepl": list(DEEPL_ALL_LANGUAGES),
-        "google_api": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "google_api": list(ALL_SUPPORTED_LANGUAGE_CODES),
         # ASR Engines
         "sherpa_zipformer": ["vi"],
         "sherpa_zipformer_en": ["en"],
-        "sherpa_sensevoice": ["zh", "en", "ja", "ko", "vi"],
-        "faster_whisper": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "funasr_onnx": ["zh", "en", "ja", "ko"],
+        "sherpa_sensevoice": ["zh", "en", "ja", "ko", "vi", "yue"],
+        "faster_whisper": list(FASTER_WHISPER_LANGUAGES),
+        "funasr_onnx": ["zh", "en", "ja", "ko", "yue"],
     })
 
-    # 4.5. Bản đồ hỗ trợ của các Model Tổng hợp Giọng nói (TTS M6)
+    # 4.5. Bản đồ hỗ trợ đầy đủ của các Model Tổng hợp Giọng nói (TTS M6)
     TTS_MODEL_LANGUAGES: Dict[str, List[str]] = field(default_factory=lambda: {
-        "auto": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "elevenlabs": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
-        "google_tts": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "auto": list(ALL_SUPPORTED_LANGUAGE_CODES),
+        "elevenlabs": list(ELEVENLABS_SUPPORTED_LANGUAGES),
+        "google_tts": list(GOOGLE_TTS_SUPPORTED_LANGUAGES),
         "piper": ["vi", "en"],
         "sherpa": ["vi", "en"],
-        "kokoro": ["en", "ja", "zh", "fr", "es"],
-        "edge_tts": ["vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru"],
+        "kokoro": list(KOKORO_SUPPORTED_LANGUAGES),
+        "edge_tts": list(EDGE_TTS_SUPPORTED_LANGUAGES),
     })
 
     ASR_MODEL_LABELS: Dict[str, str] = field(default_factory=lambda: {
         "auto": "Tự động (Tối ưu theo ngôn ngữ)",
         "sherpa_zipformer": "Sherpa Zipformer (Tiếng Việt)",
         "sherpa_zipformer_en": "Sherpa Zipformer (Tiếng Anh)",
-        "sherpa_sensevoice": "Sherpa SenseVoice (Đa ngữ)",
-        "faster_whisper": "Faster-Whisper (OpenAI Whisper)",
+        "sherpa_sensevoice": "Sherpa SenseVoice (Đa ngữ Đông Á)",
+        "faster_whisper": "Faster-Whisper (OpenAI Whisper - 100 ngôn ngữ)",
         "funasr_onnx": "FunASR-ONNX (SenseVoice Alibaba)",
     })
 
     MT_MODEL_LABELS: Dict[str, str] = field(default_factory=lambda: {
-        "auto": "Tự động (Cache ➔ Offline ➔ Cloud)",
+        "argos": "Argos Translate (Mặc định Offline - Hỗ trợ bắc cầu)",
+        "auto": "Tự động (Cache ➔ Argos ➔ Offline ➔ Cloud)",
         "marian_ct2": "MarianMT / OPUS-MT (CT2 INT8 Offline)",
         "bergamot": "Project Bergamot (intgemm8 Offline)",
-        "argos": "Argos Translate (Offline đa cặp)",
         "nllb": "NLLB-200 INT8 (Offline 200+ ngôn ngữ)",
         "m2m100": "M2M-100 418M (Offline 100+ ngôn ngữ)",
         "deepl": "DeepL Translator (Cloud Free)",
@@ -264,7 +430,7 @@ class LanguageVoiceConfig:
         "edge_tts": "Edge-TTS (Cloud Neural)",
     })
 
-    # 5. Danh mục giọng đọc (VOICE_MAP) ánh xạ chuẩn xác cho TẤT CẢ các ngôn ngữ hỗ trợ
+    # 5. Danh mục giọng đọc (VOICE_MAP) ánh xạ chuẩn xác cho các ngôn ngữ phổ biến (cùng fallback động cho mọi ngôn ngữ khác)
     VOICE_MAP: Dict[str, List[Dict[str, str]]] = field(default_factory=lambda: {
         "vi": [
             {"id": "vi_VN-vais1000-medium", "name": "Tiếng Việt - Nữ VAIS (Piper / Sherpa Offline)", "gender": "Female", "engine": "piper"},
@@ -335,7 +501,25 @@ class LanguageVoiceConfig:
             {"id": "ru-RU-Wavenet-B", "name": "Google WaveNet - Nam trầm (WaveNet-B)", "gender": "Male", "engine": "google_tts"},
             {"id": "ru-RU-SvetlanaNeural", "name": "Neural - Nữ rõ ràng (Svetlana Neural)", "gender": "Female", "engine": "edge_tts"},
             {"id": "ru-RU-DmitryNeural", "name": "Neural - Nam trầm ấm (Dmitry Neural)", "gender": "Male", "engine": "edge_tts"}
-        ]
+        ],
+        "it": [
+            {"id": "if_sara", "name": "Italian - Sara (Kokoro Offline)", "gender": "Female", "engine": "kokoro"},
+            {"id": "im_nicola", "name": "Italian - Nicola (Kokoro Offline)", "gender": "Male", "engine": "kokoro"},
+            {"id": "eleven_alice", "name": "ElevenLabs - Alice (Multilingual)", "gender": "Female", "engine": "elevenlabs"},
+            {"id": "it-IT-ElsaNeural", "name": "Edge-TTS - Elsa (Italian Female)", "gender": "Female", "engine": "edge_tts"}
+        ],
+        "pt": [
+            {"id": "pf_dora", "name": "Portuguese - Dora (Kokoro Offline)", "gender": "Female", "engine": "kokoro"},
+            {"id": "pm_alex", "name": "Portuguese - Alex (Kokoro Offline)", "gender": "Male", "engine": "kokoro"},
+            {"id": "eleven_liam", "name": "ElevenLabs - Liam (Multilingual)", "gender": "Male", "engine": "elevenlabs"},
+            {"id": "pt-PT-RaquelNeural", "name": "Edge-TTS - Raquel (Portuguese Female)", "gender": "Female", "engine": "edge_tts"}
+        ],
+        "hi": [
+            {"id": "hf_alpha", "name": "Hindi - Alpha (Kokoro Offline)", "gender": "Female", "engine": "kokoro"},
+            {"id": "hm_omega", "name": "Hindi - Omega (Kokoro Offline)", "gender": "Male", "engine": "kokoro"},
+            {"id": "eleven_sarah", "name": "ElevenLabs - Sarah (Multilingual)", "gender": "Female", "engine": "elevenlabs"},
+            {"id": "hi-IN-SwaraNeural", "name": "Edge-TTS - Swara (Hindi Female)", "gender": "Female", "engine": "edge_tts"}
+        ],
     })
 
     def get_supported_languages_for_model(self, model_key: str, model_type: str = "mt") -> Dict[str, str]:
@@ -383,17 +567,44 @@ class LanguageVoiceConfig:
                 result[m_key] = self.TTS_MODEL_LABELS.get(m_key, m_key)
         return result
 
+    def _build_dynamic_voices(self, code: str) -> List[Dict[str, str]]:
+        """Tạo danh sách giọng đọc chuẩn cho các ngôn ngữ mở rộng ngoài 9 ngôn ngữ cốt lõi."""
+        voices: List[Dict[str, str]] = []
+        if code in EDGE_TTS_DEFAULT_VOICES:
+            ev = EDGE_TTS_DEFAULT_VOICES[code]
+            voices.append({
+                "id": ev["id"],
+                "name": ev["name"],
+                "gender": ev["gender"],
+                "engine": "edge_tts",
+            })
+        if code in ELEVENLABS_SUPPORTED_LANGUAGES:
+            voices.append({
+                "id": "eleven_sarah",
+                "name": f"ElevenLabs - Sarah (Multilingual {code.upper()})",
+                "gender": "Female",
+                "engine": "elevenlabs",
+            })
+        if not voices:
+            voices.append({
+                "id": "en-US-AriaNeural",
+                "name": f"Edge-TTS - Fallback ({code.upper()})",
+                "gender": "Female",
+                "engine": "edge_tts",
+            })
+        return voices
+
     def get_voices_for_language(self, lang_code: str) -> List[Dict[str, str]]:
         """Lấy danh sách giọng đọc phù hợp cho ngôn ngữ đích được chọn."""
         code = lang_code.lower().split("-")[0].strip()
         if code in self.VOICE_MAP:
             return self.VOICE_MAP[code]
-        return self.VOICE_MAP.get("en", [])
+        return self._build_dynamic_voices(code)
 
     def get_voices_for_language_and_engine(self, lang_code: str, engine_key: str = "auto") -> List[Dict[str, str]]:
         """Lấy danh sách giọng đọc theo ngôn ngữ và model/engine TTS được chọn."""
         code = lang_code.lower().split("-")[0].strip()
-        all_voices = self.VOICE_MAP.get(code, self.VOICE_MAP.get("en", []))
+        all_voices = self.VOICE_MAP.get(code) or self._build_dynamic_voices(code)
         if not engine_key or engine_key == "auto":
             return all_voices
         if engine_key in ("piper", "sherpa"):
@@ -430,7 +641,7 @@ class AppConfig:
     gemini_api_key: str = ""
     enable_auto_summary: bool = True
     summary_interval_sec: int = 35      # Chu kỳ tóm tắt hội thoại (30 - 45 giây)
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-flash-lite-latest"
 
     def save_user_settings(self):
         """Lưu các tùy chọn của người dùng vào settings.json và các khóa bí mật vào SecretManager."""
@@ -450,6 +661,9 @@ class AppConfig:
                 "window_height": self.window_height,
                 "asr_engine": self.asr.engine,
                 "asr_model_size": self.asr.model_size,
+                "asr_postprocess_mode": self.asr.postprocess_mode,
+                "asr_restore_punctuation": self.asr.restore_punctuation,
+                "asr_restore_casing": self.asr.restore_casing,
                 "mt_engine": self.mt.engine,
                 "enable_cache": self.mt.enable_cache,
                 "enable_voice_translation": self.enable_voice_translation,
@@ -505,12 +719,22 @@ class AppConfig:
                     except (TypeError, ValueError):
                         pass
                 if data.get("gemini_model"):
-                    self.gemini_model = str(data["gemini_model"])
+                    loaded_model = str(data["gemini_model"]).strip()
+                    # Tự động nâng cấp model cũ đã bị Google ngừng cấp cho user mới
+                    if loaded_model in ("gemini-2.5-flash", "gemini-2.0-flash"):
+                        loaded_model = "gemini-flash-lite-latest"
+                    self.gemini_model = loaded_model
 
                 if data.get("asr_engine"):
                     self.asr.engine = data["asr_engine"]
                 if data.get("asr_model_size"):
                     self.asr.model_size = data["asr_model_size"]
+                if data.get("asr_postprocess_mode"):
+                    self.asr.postprocess_mode = str(data["asr_postprocess_mode"]).lower()
+                if "asr_restore_punctuation" in data:
+                    self.asr.restore_punctuation = bool(data.get("asr_restore_punctuation", True))
+                if "asr_restore_casing" in data:
+                    self.asr.restore_casing = bool(data.get("asr_restore_casing", True))
                 if data.get("mt_engine"):
                     self.mt.engine = data["mt_engine"]
                 if "enable_cache" in data:
