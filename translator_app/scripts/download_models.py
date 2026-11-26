@@ -1,240 +1,160 @@
 #!/usr/bin/env python3
 """
-Tự động tải và chuẩn bị mô hình AI offline cho bộ đóng gói Desktop:
-1. Silero VAD ONNX (~2 MB) -> assets/models/vad/silero_vad.onnx
-2. Sherpa-ONNX Zipformer Vi (~26 MB int8) -> assets/models/asr/sherpa_zipformer_vi
-3. Sherpa-ONNX SenseVoice (~163 MB int8) -> assets/models/asr/sherpa_sensevoice
-4. Faster-Whisper Base int8 -> assets/models/asr/whisper-base-int8
+Công cụ CLI quản lý cài đặt có chọn lọc Model AI & Thư viện Python theo từng ngôn ngữ.
+Thay vì tải toàn bộ ~4.2 GB model và toàn bộ thư viện ngay lập tức, người dùng có thể:
+  - Xem danh sách ngôn ngữ & module hỗ trợ:
+      python scripts/download_models.py --list
+      python scripts/download_models.py --matrix
+  - Cài đặt gói chuẩn cho các ngôn ngữ mong muốn (mặc định: vi,en):
+      python scripts/download_models.py --langs vi,en --with-libs
+  - Cài thêm cặp dịch Argos (trực tiếp hoặc tự động bắc cầu qua 'en'):
+      python scripts/download_models.py --pair vi:ja --with-libs
+  - Cài thêm gói dùng chung/đa ngữ (asr_whisper_base, mt_nllb_200, tts_kokoro_base, asr_sensevoice):
+      python scripts/download_models.py --packs mt_nllb_200,tts_kokoro_base --with-libs
+  - Gỡ bỏ model của ngôn ngữ hoặc gói để giải phóng dung lượng:
+      python scripts/download_models.py --remove ja
 """
 
-import os
+import argparse
 import sys
-import tarfile
-import urllib.request
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-from src.core.paths import get_asset_path
+from src.core.language_installer import LanguagePackInstaller
+from src.core.language_registry import (
+    LIBRARY_SPECS,
+    MODEL_PACK_SPECS,
+    MODULE_CAPABILITY_MATRIX,
+    LanguagePackRegistry,
+)
 
 
-def download_silero_vad():
-    vad_dir = Path(get_asset_path("models/vad"))
-    vad_dir.mkdir(parents=True, exist_ok=True)
-    vad_path = vad_dir / "silero_vad.onnx"
-
-    if vad_path.is_file() and vad_path.stat().st_size > 1_000_000:
-        print(f"[✓] Silero VAD ONNX đã có sẵn: {vad_path}")
-        return
-
-    print("[*] Đang tải mô hình Silero VAD ONNX từ GitHub...")
-    import requests
-    url = "https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx"
-    try:
-        r = requests.get(url, timeout=30)
-        r.raise_for_status()
-        with open(vad_path, "wb") as f:
-            f.write(r.content)
-        print(f"[+] Đã lưu Silero VAD thành công: {vad_path}")
-    except Exception as e:
-        print(f"[!] Cảnh báo: Không thể tải silero_vad.onnx trực tiếp ({e}). Sẽ sử dụng VAD RMS mặc định.")
+def print_module_matrix():
+    print("=" * 72)
+    print("  TỔNG HỢP TẤT CẢ NGÔN NGỮ CÓ THỂ SỬ DỤNG THEO TỪNG NHÓM MODULE")
+    print("=" * 72)
+    for mod_name, engines in MODULE_CAPABILITY_MATRIX.items():
+        print(f"\n[{mod_name}]")
+        for eng_key, info in engines.items():
+            langs = info["languages"]
+            mode = "Offline" if info["offline"] else "Online/Cloud"
+            libs = ", ".join(info["libs"]) if info["libs"] else "core (requests/edge-tts)"
+            preview = ", ".join(langs[:12]) + (f", ... (+{len(langs)-12})" if len(langs) > 12 else "")
+            print(f"  • {eng_key:20s} ({mode}, {len(langs):3d} ngôn ngữ) | Libs: {libs}")
+            print(f"      Ngôn ngữ: {preview}")
 
 
-def download_sherpa_models(target_lang: str = "vi"):
-    """
-    Tải mô hình Sherpa-ONNX ASR đơn ngữ chuyên biệt cho ngôn ngữ yêu cầu.
-    TUYỆT ĐỐI KHÔNG tải mô hình đa ngôn ngữ cồng kềnh (SenseVoice / Whisper đa ngữ).
-    Chỉ tải chính xác mô hình đơn ngữ tương ứng với target_lang.
-    """
-    asr_dir = Path(get_asset_path("models/asr"))
-    asr_dir.mkdir(parents=True, exist_ok=True)
+def print_status_list(registry: LanguagePackRegistry, show_all: bool = False):
+    print("=" * 72)
+    print("  TRẠNG THÁI GÓI NGÔN NGỮ & THƯ VIỆN AI")
+    print(f"  Tổng dung lượng model trên đĩa: {registry.get_total_installed_models_mb():.1f} MB")
+    print("=" * 72)
 
-    models_info = {
-        "vi": {
-            "key": "sherpa_zipformer_vi",
-            "name": "Sherpa-Zipformer Tiếng Việt Chuyên Biệt (30M int8)",
-            "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-zipformer-vi-30M-int8-2026-02-09.tar.bz2",
-            "archive": "sherpa-onnx-zipformer-vi-30M-int8-2026-02-09.tar.bz2",
-            "target": asr_dir / "sherpa_zipformer_vi"
-        },
-        "en": {
-            "key": "sherpa_zipformer_en",
-            "name": "Sherpa-Zipformer Tiếng Anh Chuyên Biệt (Small 2023-06-26)",
-            "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-zipformer-small-en-2023-06-26.tar.bz2",
-            "archive": "sherpa-onnx-zipformer-small-en-2023-06-26.tar.bz2",
-            "target": asr_dir / "sherpa_zipformer_en"
-        }
-    }
+    print("\n[Thư viện Python theo Engine]")
+    for key, spec in LIBRARY_SPECS.items():
+        ok = registry.is_library_installed(key)
+        mark = "✓ Đã cài" if ok else "✗ Chưa cài"
+        print(f"  {mark:12s} | {spec.key:16s} | {spec.label} (~{spec.approx_size_mb:.0f} MB)")
 
-    if target_lang not in models_info:
-        print(f"[*] Không có mô hình Zipformer đơn ngữ riêng cho '{target_lang}'. Bỏ qua.")
-        return
-
-    info = models_info[target_lang]
-    target = info["target"]
-    if target.is_dir() and any(target.iterdir()):
-        print(f"[✓] {info['name']} đã có sẵn: {target}")
-        return
-
-    print(f"[*] Đang tải {info['name']} từ GitHub (Chính xác cho ngôn ngữ '{target_lang}')...")
-    archive_path = asr_dir / info["archive"]
-    try:
-        urllib.request.urlretrieve(info["url"], archive_path)
-        print(f"[*] Đang giải nén {info['archive']}...")
-        with tarfile.open(archive_path, "r:bz2") as tar:
-            tar.extractall(path=asr_dir)
-
-        for cand in asr_dir.iterdir():
-            if cand.is_dir() and cand != target:
-                if ("zipformer-vi" in cand.name and target_lang == "vi") or \
-                   ("zipformer" in cand.name and "en" in cand.name and target_lang == "en"):
-                    if target.exists():
-                        import shutil
-                        shutil.rmtree(target)
-                    cand.rename(target)
-                    break
-
-        if archive_path.exists():
-            archive_path.unlink()
-        print(f"[+] {info['name']} đã sẵn sàng tại {target}")
-    except Exception as e:
-        print(f"[!] Lỗi khi tải {info['name']}: {e}")
-
-
-def check_whisper_model(target_lang: str = "vi", enabled: bool = False):
-    """
-    Chỉ tải mô hình Whisper nếu người dùng yêu cầu tường minh (enabled=True).
-    TUYỆT ĐỐI KHÔNG tải mô hình Whisper đa ngôn ngữ khổng lồ khi chạy offline tiếng Việt.
-    Nếu tải cho tiếng Anh, chỉ tải bản chuyên biệt 'base.en' (monolingual).
-    """
-    if not enabled:
-        print("[*] Bỏ qua tải Whisper đa ngôn ngữ theo nguyên tắc: Chỉ tải mô hình đơn ngữ chuyên biệt.")
-        return
-
-    model_name = "base.en" if target_lang == "en" else "base"
-    asr_dir = Path(get_asset_path(f"models/asr/whisper-{model_name}-int8"))
-    model_bin = asr_dir / "model.bin"
-    if model_bin.is_file():
-        print(f"[✓] Mô hình Faster-Whisper {model_name} đã có sẵn: {asr_dir}")
-        return
-
-    print(f"[*] Đang tải Faster-Whisper {model_name} (Chuyên biệt cho '{target_lang}')...")
-    try:
-        from faster_whisper import WhisperModel
-        asr_dir.mkdir(parents=True, exist_ok=True)
-        WhisperModel(model_name, device="cpu", compute_type="int8", download_root=str(asr_dir))
-        print(f"[+] Đã tải mô hình Whisper thành công về: {asr_dir}")
-    except Exception as e:
-        print(f"[!] Lỗi khi nạp/tải mô hình Whisper: {e}")
-
-
-def download_tts_models(target_lang: str = "vi", bundle_only: bool = True):
-    """
-    Chỉ tải mô hình TTS đơn ngữ cho chính xác ngôn ngữ yêu cầu (target_lang).
-    TUYỆT ĐỐI KHÔNG tải toàn bộ danh mục giọng đọc đa ngữ.
-    """
-    from src.core.paths import get_tts_models_dir, get_tts_catalog_path
-    import json
-
-    catalog_path = Path(get_tts_catalog_path())
-    tts_dir = Path(get_tts_models_dir())
-    tts_dir.mkdir(parents=True, exist_ok=True)
-
-    if not catalog_path.is_file():
-        print(f"[!] Không tìm thấy tts_catalog.json tại {catalog_path}")
-        return
-
-    with open(catalog_path, "r", encoding="utf-8") as f:
-        catalog = json.load(f)
-
-    # Lọc nghiêm ngặt: Chỉ tải các giọng đọc thuộc đúng ngôn ngữ yêu cầu
-    matched_voices = [
-        v for v in catalog.get("voices", [])
-        if v.get("lang") == target_lang and (not bundle_only or v.get("is_bundled", False))
-    ]
-
-    if not matched_voices:
-        print(f"[*] Không có giọng đọc TTS bundle sẵn cho ngôn ngữ '{target_lang}'.")
-        return
-
-    for voice in matched_voices:
-        voice_id = voice["id"]
-        urls = voice.get("files", [])
-        if not urls:
+    print("\n[Ngôn ngữ (Core 9 + Mở rộng Argos/Whisper/Kokoro)]")
+    profiles = registry.list_all_language_profiles(include_extended=show_all)
+    for p in profiles:
+        if not show_all and not p["is_core_9"] and p["overall_status"] == "not_installed":
             continue
-
-        print(f"[*] Kiểm tra mô hình TTS đơn ngữ ({target_lang}): {voice.get('name', voice_id)}")
-        for url in urls:
-            fname = url.split("/")[-1]
-            target_path = tts_dir / fname
-            if target_path.is_file() and target_path.stat().st_size > 1000:
-                print(f"  [✓] Đã có sẵn: {fname}")
-                continue
-            print(f"  [*] Đang tải {fname} ({voice.get('size_mb', '?')} MB)...")
-            try:
-                urllib.request.urlretrieve(url, target_path)
-                print(f"  [+] Đã tải xong: {fname}")
-            except Exception as e:
-                print(f"  [!] Lỗi khi tải {fname}: {e}")
-
-
-def download_argos_models(src_lang: str = "vi", tgt_lang: str = "en"):
-    """
-    Cài đặt chính xác gói mô hình dịch thuật cặp ngôn ngữ (Pairwise .argosmodel).
-    TUYỆT ĐỐI KHÔNG sử dụng mô hình đa ngôn ngữ cồng kềnh (NLLB-200 / mBART).
-    """
-    try:
-        import argostranslate.package
-        import argostranslate.translate
-
-        print(f"[*] Kiểm tra gói dịch offline Argos cho cặp '{src_lang} -> {tgt_lang}'...")
-        installed = argostranslate.package.get_installed_packages()
-        has_pair = any(p.from_code == src_lang and p.to_code == tgt_lang for p in installed)
-        if has_pair:
-            print(f"[✓] Gói dịch Argos '{src_lang} -> {tgt_lang}' đã được cài đặt sẵn.")
-            return
-
-        print(f"[*] Đang cập nhật danh mục gói Argos Translate...")
-        argostranslate.package.update_package_index()
-        available = argostranslate.package.get_available_packages()
-        package_to_install = next(
-            (p for p in available if p.from_code == src_lang and p.to_code == tgt_lang),
-            None
+        asr_s = "✓" if p["asr_ready"] else ("-" if not p["asr_has_offline"] else "✗")
+        mt_s = "✓" if p["mt_ready"] else ("-" if not p["mt_has_offline"] else "✗")
+        tts_s = "✓" if p["tts_ready"] else ("-" if not p["tts_has_offline"] else "✗")
+        print(
+            f"  {p['code']:4s} | {p['label']:28s} | ASR:{asr_s} MT:{mt_s} TTS:{tts_s} "
+            f"| {p['overall_status']:13s} | {p['installed_size_mb']:6.1f} MB"
         )
-        if package_to_install:
-            print(f"[*] Đang tải và cài đặt gói đơn cặp: {package_to_install}...")
-            download_path = package_to_install.download()
-            argostranslate.package.install_from_path(download_path)
-            print(f"[+] Đã cài đặt thành công gói '{src_lang} -> {tgt_lang}'!")
-        else:
-            print(f"[!] Không tìm thấy gói Argos đơn cặp cho '{src_lang} -> {tgt_lang}'.")
-    except Exception as e:
-        print(f"[!] Không thể tự động nạp gói Argos: {e}")
+
+    print("\n[Gói dùng chung / Đa ngữ]")
+    for item in registry.get_shared_packs():
+        spec = item["spec"]
+        mark = "✓" if item["installed"] else "✗"
+        size_str = f"{item['disk_size_mb']:.1f} MB" if item["installed"] else f"~{spec.size_mb:.0f} MB"
+        print(f"  {mark} {item['pack_id']:18s} | {spec.name:38s} | {size_str}")
 
 
 def main():
-    import argparse
     parser = argparse.ArgumentParser(
-        description="Tự động tải chính xác các mô hình AI offline đơn ngữ theo ngôn ngữ yêu cầu."
+        description="Cài đặt/gỡ bỏ có chọn lọc Model AI & Thư viện theo ngôn ngữ."
     )
-    parser.add_argument("--lang", type=str, default="vi", help="Ngôn ngữ cần tải mô hình (Mặc định: vi)")
-    parser.add_argument("--include-whisper", action="store_true", help="Cho phép tải mô hình Whisper nếu cần")
+    parser.add_argument("--langs", type=str, default=None, help="Danh sách mã ngôn ngữ cách nhau bởi dấu phẩy (vd: vi,en,ja)")
+    parser.add_argument("--lang", type=str, default=None, help="Tương thích ngược: cài 1 ngôn ngữ (vd: vi)")
+    parser.add_argument("--packs", type=str, default=None, help="Danh sách pack_id cần cài (vd: mt_nllb_200,tts_kokoro_base)")
+    parser.add_argument("--pair", type=str, default=None, help="Cài cặp dịch Argos src:tgt (vd: vi:ja hoặc en:fr)")
+    parser.add_argument("--with-libs", action="store_true", help="Tự động cài thư viện Python còn thiếu bằng pip")
+    parser.add_argument("--include-whisper", action="store_true", help="Cài thêm Faster-Whisper Base")
+    parser.add_argument("--list", action="store_true", help="Hiển thị trạng thái gói cài đặt hiện tại")
+    parser.add_argument("--all", action="store_true", help="Hiển thị toàn bộ 118+ ngôn ngữ khi dùng --list")
+    parser.add_argument("--matrix", action="store_true", help="Hiển thị ma trận tất cả ngôn ngữ theo từng module")
+    parser.add_argument("--remove", type=str, default=None, help="Gỡ bỏ ngôn ngữ hoặc pack_id (vd: ja hoặc mt_nllb_200)")
     args = parser.parse_args()
 
+    registry = LanguagePackRegistry()
+    installer = LanguagePackInstaller(registry=registry)
+
+    if args.matrix:
+        print_module_matrix()
+        return
+
+    if args.list:
+        print_status_list(registry, show_all=args.all)
+        return
+
+    def _progress(pct: int, msg: str):
+        print(f"  [{pct:3d}%] {msg}")
+
+    if args.remove:
+        target = args.remove.strip()
+        if target in MODEL_PACK_SPECS:
+            ok, msg = installer.uninstall_pack(target)
+        else:
+            ok, msg = installer.uninstall_language(target)
+        print(f"[{'✓' if ok else '!'}] {msg}")
+        sys.exit(0 if ok else 1)
+
+    if args.pair:
+        if ":" not in args.pair:
+            print("[!] Định dạng --pair phải là src:tgt (ví dụ: vi:ja)")
+            sys.exit(1)
+        s, t = [x.strip() for x in args.pair.split(":", 1)]
+        ok, msg = installer.install_argos_pair(
+            s, t, bidirectional=False, allow_pivot=True, install_libs=args.with_libs, progress_cb=_progress
+        )
+        print(f"[{'✓' if ok else '!'}] {msg}")
+        sys.exit(0 if ok else 1)
+
+    if args.packs:
+        pack_list = [p.strip() for p in args.packs.split(",") if p.strip()]
+        for pid in pack_list:
+            ok, msg = installer.install_pack(pid, install_libs=args.with_libs, progress_cb=_progress)
+            print(f"[{'✓' if ok else '!'}] {msg}")
+        return
+
+    raw_langs = args.langs or args.lang or "vi,en"
+    lang_list = [x.strip().lower() for x in raw_langs.split(",") if x.strip()]
+
     print("==========================================================")
-    print("  CHUẨN BỊ MÔ HÌNH AI OFFLINE ĐƠN NGỮ CHUYÊN BIỆT")
-    print(f"  Ngôn ngữ chỉ định: {args.lang.upper()}")
-    print("  Quy tắc: Tuyệt đối không dùng mô hình offline đa ngữ")
+    print("  CÀI ĐẶT CÓ CHỌN LỌC MODEL AI & THƯ VIỆN THEO NGÔN NGỮ")
+    print(f"  Ngôn ngữ đã chọn: {', '.join(lang_list)}")
     print("==========================================================")
-    download_silero_vad()
-    download_sherpa_models(target_lang=args.lang)
-    check_whisper_model(target_lang=args.lang, enabled=args.include_whisper)
-    download_tts_models(target_lang=args.lang, bundle_only=True)
-    if args.lang in ("vi", "en"):
-        download_argos_models(src_lang="vi", tgt_lang="en")
-        download_argos_models(src_lang="en", tgt_lang="vi")
-    print("[*] Hoàn tất chuẩn bị tài nguyên mô hình đơn ngữ chuyên biệt!")
+
+    ok_vad, msg_vad = installer.install_pack("vad_silero", install_libs=args.with_libs, progress_cb=_progress)
+    print(f"[{'✓' if ok_vad else '!'}] {msg_vad}")
+
+    for lang in lang_list:
+        print(f"\n[*] Đang chuẩn bị gói ngôn ngữ: {lang.upper()}...")
+        ok, msg = installer.install_language(lang, install_libs=args.with_libs, progress_cb=_progress)
+        print(f"[{'✓' if ok else '!'}] {msg}")
+
+    if args.include_whisper:
+        ok_w, msg_w = installer.install_pack("asr_whisper_base", install_libs=args.with_libs, progress_cb=_progress)
+        print(f"[{'✓' if ok_w else '!'}] {msg_w}")
 
 
 if __name__ == "__main__":

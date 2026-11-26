@@ -31,21 +31,17 @@ try:
 except Exception:
     pass
 
-# Đóng gói tài nguyên tĩnh & mô hình offline
+# Thu thập tài nguyên tĩnh & mô hình offline theo profile đóng gói:
+# BUNDLE_PROFILE=minimal (mặc định): chỉ nhúng Core + Silero VAD + Việt/Anh (~450 MB),
+# các ngôn ngữ khác và model đa ngữ tải qua Modal trong app.
+# BUNDLE_PROFILE=full: đóng gói toàn bộ model đang có trong assets/models/.
+BUNDLE_PROFILE = os.getenv("BUNDLE_PROFILE", "minimal").strip().lower()
+
 datas = [
     ('assets/icons', 'assets/icons'),
     ('assets/fonts', 'assets/fonts'),
     ('assets/styles', 'assets/styles'),
 ]
-
-if os.path.isdir('assets/models/asr/sherpa_zipformer_vi'):
-    datas.append(('assets/models/asr/sherpa_zipformer_vi', 'assets/models/asr/sherpa_zipformer_vi'))
-
-if os.path.isdir('assets/models/asr/sherpa_sensevoice'):
-    datas.append(('assets/models/asr/sherpa_sensevoice', 'assets/models/asr/sherpa_sensevoice'))
-
-if os.path.isdir('assets/models/asr/whisper-base-int8'):
-    datas.append(('assets/models/asr/whisper-base-int8', 'assets/models/asr/whisper-base-int8'))
 
 if os.path.isfile('assets/models/vad/silero_vad.onnx'):
     datas.append(('assets/models/vad/silero_vad.onnx', 'assets/models/vad'))
@@ -53,14 +49,46 @@ if os.path.isfile('assets/models/vad/silero_vad.onnx'):
 if os.path.isfile('assets/tts_catalog.json'):
     datas.append(('assets/tts_catalog.json', 'assets'))
 
-if os.path.isdir('assets/models/tts'):
-    datas.append(('assets/models/tts', 'assets/models/tts'))
+if BUNDLE_PROFILE == "full":
+    if os.path.isdir('assets/models/asr'):
+        datas.append(('assets/models/asr', 'assets/models/asr'))
+    if os.path.isdir('assets/models/tts'):
+        datas.append(('assets/models/tts', 'assets/models/tts'))
+    if os.path.isdir('assets/models/mt'):
+        datas.append(('assets/models/mt', 'assets/models/mt'))
+    if os.path.isdir('assets/models/translation'):
+        datas.append(('assets/models/translation', 'assets/models/translation'))
+    if os.path.isdir('assets/models/punctuation'):
+        datas.append(('assets/models/punctuation', 'assets/models/punctuation'))
+else:
+    # Minimal default bundle: Việt + Anh + Model khôi phục dấu câu & hoa/thường 88 ngôn ngữ
+    if os.path.isdir('assets/models/asr/sherpa_zipformer_vi'):
+        datas.append(('assets/models/asr/sherpa_zipformer_vi', 'assets/models/asr/sherpa_zipformer_vi'))
+    if os.path.isdir('assets/models/asr/sherpa_zipformer_en'):
+        datas.append(('assets/models/asr/sherpa_zipformer_en', 'assets/models/asr/sherpa_zipformer_en'))
+    if os.path.isdir('assets/models/punctuation/multilingual_truecase_small'):
+        datas.append(('assets/models/punctuation/multilingual_truecase_small', 'assets/models/punctuation/multilingual_truecase_small'))
 
-if os.path.isdir('assets/models/mt'):
-    datas.append(('assets/models/mt', 'assets/models/mt'))
+    for tts_file in (
+        'vi_VN-vais1000-medium.onnx',
+        'vi_VN-vais1000-medium.onnx.json',
+        'vi_VN-vais1000-medium.tokens.txt',
+        'en_US-lessac-medium.onnx',
+        'en_US-lessac-medium.onnx.json',
+        'en_US-lessac-medium.tokens.txt',
+    ):
+        fpath = os.path.join('assets/models/tts', tts_file)
+        if os.path.isfile(fpath):
+            datas.append((fpath, 'assets/models/tts'))
+    if os.path.isdir('assets/models/tts/espeak-ng-data'):
+        datas.append(('assets/models/tts/espeak-ng-data', 'assets/models/tts/espeak-ng-data'))
 
-if os.path.isdir('assets/models/translation'):
-    datas.append(('assets/models/translation', 'assets/models/translation'))
+    argos_root = 'assets/models/translation/argos'
+    if os.path.isdir(argos_root):
+        for entry in os.listdir(argos_root):
+            epath = os.path.join(argos_root, entry)
+            if ('en_vi' in entry or 'vi_en' in entry) and (os.path.isdir(epath) or os.path.isfile(epath)):
+                datas.append((epath, f'assets/models/translation/argos/{entry}' if os.path.isdir(epath) else 'assets/models/translation/argos'))
 
 try:
     datas += collect_data_files('faster_whisper')
@@ -107,11 +135,15 @@ a = Analysis(
         'src.core.events',
         'src.core.device_utils',
         'src.core.secret_manager',
+        'src.core.runtime_cache',
+        'src.core.language_registry',
+        'src.core.language_installer',
         'src.m1_ui.controller',
         'src.m1_ui.main_window',
         'src.m1_ui.signals',
         'src.m1_ui.styles',
         'src.m1_ui.dialogs',
+        'src.m1_ui.dialogs.language_manager_dialog',
         'src.m2_capture.audio_capture',
         'src.m3_vad.vad',
         'src.m4_asr',
@@ -122,6 +154,8 @@ a = Analysis(
         'src.m4_asr.funasr_onnx_engine',
         'src.m4_asr.whisper_engine',
         'src.m4_asr.whisper_asr',
+        'src.m4_asr.text_postprocessor',
+        'tokenizers',
         'argostranslate',
         'sentencepiece',
         'deep_translator',
