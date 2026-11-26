@@ -1,8 +1,7 @@
 import sys
 import os
-import subprocess
 from datetime import datetime
-from typing import Optional, List, Dict
+from typing import Optional
 
 # Đảm bảo thư mục gốc dự án luôn nằm trong sys.path khi chạy trực tiếp file
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -42,12 +41,11 @@ except ImportError:
         PYQT6_AVAILABLE = False
         PYSIDE_AVAILABLE = False
 
-from src.m1_ui.controller import PipelineCoordinator, ModelDownloadWorker
-from src.m2_capture.audio_capture import AudioCapture
-from src.m8_virtual_mic.virtual_audio import VirtualAudioEndpoint
+from src.m1_ui.controller import PipelineCoordinator
+from src.core.device_utils import query_pipewire_all_devices
+from src.core.runtime_cache import get_cache_section, set_cache_section
 
 from src.m1_ui.styles import (
-    THEME_PALETTE,
     get_theme_palette,
     init_app_fonts,
     get_scrollbar_qss,
@@ -60,6 +58,7 @@ from src.m1_ui.dialogs import (
     CloudConfigDialog,
     AppSettingsDialog,
     ExitConfirmDialog,
+    LanguageManagerDialog,
 )
 from src.m1_ui.components import (
     HeaderBar,
@@ -75,12 +74,10 @@ Qt_Horizontal = getattr(Qt.Orientation, "Horizontal", getattr(Qt, "Horizontal", 
 
 def detect_audio_devices(retries: int = 3):
     """
-    Dò tìm thiết bị microphone (M2) và output/mic ảo PipeWire (M8) thật trên hệ thống.
-    Thực hiện retry nhiều lần, không sử dụng danh sách giả lập hay mock data.
+    Dò tìm thiết bị microphone (M2) và output/mic ảo PipeWire (M8) thật trên hệ thống
+    bằng MỘT lệnh `wpctl status` dùng chung thay vì quét tách rời hai lần.
     """
-    inputs = AudioCapture.list_input_devices(retries=retries)
-    outputs = VirtualAudioEndpoint.list_output_devices(retries=retries)
-    return inputs, outputs
+    return query_pipewire_all_devices(retries=retries, delay=0.15)
 
 
 if PYQT6_AVAILABLE:
@@ -113,9 +110,12 @@ if PYQT6_AVAILABLE:
                 if hasattr(self, "titleBar") and hasattr(self.titleBar, "setIcon"):
                     self.titleBar.setIcon(app_icon)
 
-            # Ẩn nút Return (nút mũi tên quay lại) trên navigation
+            # Ẩn nút Return & nút mở rộng Sidebar; giữ cố định chế độ chỉ hiển thị Icon (48px)
             if hasattr(self, "navigationInterface") and self.navigationInterface:
                 self.navigationInterface.setReturnButtonVisible(False)
+                self.navigationInterface.setMenuButtonVisible(False)
+                self.navigationInterface.setMinimumExpandWidth(100000)
+                self.navigationInterface.setFixedWidth(48)
 
             # Khởi tạo và nạp font Roboto với cỡ chữ 9pt gọn gàng
             self.font_family = init_app_fonts()
@@ -146,8 +146,8 @@ if PYQT6_AVAILABLE:
             self._force_exit = False
             self._init_system_tray(app_icon if os.path.exists(logo_path) else None)
 
-            # Nạp thiết bị và giọng đọc ban đầu
-            self._refresh_devices()
+            # Nạp thiết bị từ cache ngay lập tức (nếu có) và đồng bộ thật qua 1 lần quét wpctl
+            self._refresh_devices(use_cache_first=True)
             self._sync_voices()
 
             # Khi vừa mở app (chưa bật thu âm để dịch), luôn truyền âm thanh gốc M2 -> M8
@@ -176,7 +176,7 @@ if PYQT6_AVAILABLE:
             )
             initial_asr = getattr(self.coordinator.config.asr, "engine", "auto")
             self.settings_panel.set_asr_engine(initial_asr)
-            initial_mt = getattr(getattr(self.coordinator.config, "mt", None), "engine", "auto")
+            initial_mt = getattr(getattr(self.coordinator.config, "mt", None), "engine", "argos")
             self.settings_panel.set_mt_engine(initial_mt)
             self.settings_panel.set_languages(
                 self.coordinator.config.src_lang,
@@ -203,6 +203,9 @@ if PYQT6_AVAILABLE:
             # 3.5. TÓM TẮT HỘI THOẠI ĐỊNH KỲ (GEMINI AI)
             # =================================================================
             self.summary_panel = SummaryPanel(parent=self.home_interface)
+            self.summary_panel.set_auto_summary_enabled(
+                bool(getattr(self.coordinator.config, "enable_auto_summary", True))
+            )
             main_vbox.addWidget(self.summary_panel, stretch=0)
 
             # =================================================================
@@ -219,15 +222,26 @@ if PYQT6_AVAILABLE:
             # 1. Trang làm việc chính trên Sidebar (Giao diện Phiên dịch)
             self.addSubInterface(self.home_interface, FIF.CHAT, "Phiên dịch")
 
-            # 2. Chuyển các chức năng từ Menu Bar sang Sidebar bên trái
+            # 2. Chuyển các chức năng từ Menu Bar sang Sidebar bên trái (Icon-only kèm tooltip)
             if hasattr(self, "navigationInterface") and self.navigationInterface:
+                lang_icon = getattr(FIF, "LANGUAGE", getattr(FIF, "GLOBE", FIF.DOWNLOAD))
                 self.navigationInterface.addItem(
                     routeKey="nav_reload",
                     icon=FIF.SYNC,
                     text="Làm mới thiết bị PipeWire",
                     onClick=self._refresh_devices,
                     selectable=False,
-                    position=NavigationItemPosition.TOP
+                    position=NavigationItemPosition.TOP,
+                    tooltip="Làm mới thiết bị PipeWire (F5)",
+                )
+                self.navigationInterface.addItem(
+                    routeKey="nav_language_models",
+                    icon=lang_icon,
+                    text="Gói ngôn ngữ & Mô hình AI",
+                    onClick=lambda: self._open_language_manager(),
+                    selectable=False,
+                    position=NavigationItemPosition.TOP,
+                    tooltip="Cài đặt & quản lý gói ngôn ngữ / mô hình AI",
                 )
                 self.navigationInterface.addItem(
                     routeKey="nav_cloud",
@@ -235,7 +249,8 @@ if PYQT6_AVAILABLE:
                     text="Cấu hình API Đám Mây",
                     onClick=self._open_cloud_config,
                     selectable=False,
-                    position=NavigationItemPosition.TOP
+                    position=NavigationItemPosition.TOP,
+                    tooltip="Cấu hình API Đám Mây (Keyring)",
                 )
                 self.navigationInterface.addItem(
                     routeKey="nav_app_settings",
@@ -243,7 +258,8 @@ if PYQT6_AVAILABLE:
                     text="Cài đặt ứng dụng",
                     onClick=self._open_app_settings,
                     selectable=False,
-                    position=NavigationItemPosition.TOP
+                    position=NavigationItemPosition.TOP,
+                    tooltip="Cài đặt ứng dụng",
                 )
 
                 # Chân trang Sidebar: Đổi giao diện (Sáng/Tối) và Hướng dẫn
@@ -253,7 +269,8 @@ if PYQT6_AVAILABLE:
                     text="Đổi giao diện (Sáng/Tối)",
                     onClick=self._toggle_theme,
                     selectable=False,
-                    position=NavigationItemPosition.BOTTOM
+                    position=NavigationItemPosition.BOTTOM,
+                    tooltip="Đổi giao diện (Sáng/Tối)",
                 )
                 self.navigationInterface.addItem(
                     routeKey="nav_guide",
@@ -261,7 +278,8 @@ if PYQT6_AVAILABLE:
                     text="Hướng dẫn sử dụng",
                     onClick=self._show_help_dialog,
                     selectable=False,
-                    position=NavigationItemPosition.BOTTOM
+                    position=NavigationItemPosition.BOTTOM,
+                    tooltip="Hướng dẫn sử dụng (F1)",
                 )
 
         def _bind_signals(self):
@@ -302,6 +320,7 @@ if PYQT6_AVAILABLE:
             if hasattr(self.settings_panel, "btn_test_voice"):
                 self.settings_panel.btn_test_voice.clicked.connect(self._play_test_voice)
             self.summary_panel.summarize_now_clicked.connect(self._summarize_now)
+            self.summary_panel.auto_summary_toggled.connect(self._on_auto_summary_toggled)
 
             # Phím tắt thao tác nhanh
             try:
@@ -512,11 +531,23 @@ if PYQT6_AVAILABLE:
                 self.transcript_panel.set_target_badge(cfg["tgt_lang"])
                 self.mini_window.set_target_badge(cfg["tgt_lang"])
 
-        def _refresh_devices(self):
-            """Làm mới danh sách thiết bị âm thanh thật từ hệ thống PipeWire / ALSA."""
-            input_devices = AudioCapture.list_input_devices(retries=3, delay=0.1)
-            output_devices = VirtualAudioEndpoint.list_output_devices(retries=3, delay=0.1)
+        def _refresh_devices(self, use_cache_first: bool = False):
+            """Làm mới danh sách thiết bị âm thanh thật từ hệ thống PipeWire / ALSA (1 lệnh wpctl + cache)."""
+            if use_cache_first:
+                cached = get_cache_section("devices_snapshot")
+                if isinstance(cached, dict) and cached.get("inputs") and cached.get("outputs"):
+                    self.settings_panel.reload_devices(cached["inputs"], cached["outputs"])
+                input_devices, output_devices = query_pipewire_all_devices(retries=1, delay=0.05)
+            else:
+                input_devices, output_devices = query_pipewire_all_devices(
+                    retries=3, delay=0.1, force_refresh=True
+                )
 
+            if input_devices or output_devices:
+                set_cache_section(
+                    "devices_snapshot",
+                    {"inputs": input_devices, "outputs": output_devices},
+                )
             self.settings_panel.reload_devices(input_devices, output_devices)
             count_in = len(input_devices)
             count_out = len(output_devices)
@@ -606,12 +637,20 @@ if PYQT6_AVAILABLE:
                 if hasattr(self.coordinator, "summary_manager"):
                     self.coordinator.summary_manager.enabled = summary_enabled
                     self.coordinator.summary_manager.set_interval(interval_sec)
+                self.summary_panel.set_auto_summary_enabled(summary_enabled)
                 self.summary_timer.setInterval(interval_sec * 1000)
                 if self.is_streaming and not self.is_paused:
                     if summary_enabled:
                         self.summary_timer.start()
                     else:
                         self.summary_timer.stop()
+                if hasattr(self.coordinator, "asr_postprocessor") and self.coordinator.asr_postprocessor:
+                    asr_cfg = getattr(self.coordinator.config, "asr", None)
+                    self.coordinator.asr_postprocessor.configure(
+                        mode=getattr(asr_cfg, "postprocess_mode", "auto"),
+                        restore_punctuation=bool(getattr(asr_cfg, "restore_punctuation", True)),
+                        restore_casing=bool(getattr(asr_cfg, "restore_casing", True)),
+                    )
                 self._notify("Đã lưu cài đặt ứng dụng.", "success")
 
         def _on_cloud_credentials_saved(self, creds: dict):
@@ -629,13 +668,30 @@ if PYQT6_AVAILABLE:
             self.coordinator.update_config(deepl_key=creds.get("deepl_key"))
             self._notify("Đã lưu cấu hình API Đám Mây vào OS Keyring.", "success")
 
+        def _open_language_manager(self, highlight_langs=None):
+            """Mở Modal quản lý cài đặt/gỡ bỏ gói ngôn ngữ, model AI và thư viện."""
+            dlg = LanguageManagerDialog(
+                config=self.coordinator.config,
+                theme_name=self.current_theme,
+                highlight_langs=highlight_langs,
+                parent=self,
+            )
+            dlg.models_updated.connect(self._on_models_updated)
+            dlg.exec()
+
+        def _on_models_updated(self):
+            """Nạp lại model sau khi cài/gỡ trong Modal và đồng bộ UI."""
+            if hasattr(self.coordinator, "reload_installed_models"):
+                self.coordinator.reload_installed_models()
+            self.settings_panel.sync_asr_models()
+            self.settings_panel.sync_mt_models()
+            self.settings_panel.sync_tts_models()
+            self.settings_panel.sync_voices()
+            self._notify("Đã cập nhật danh sách mô hình & gói ngôn ngữ.", "success")
+
         def _start_download_model(self, src: str, tgt: str):
-            """Bắt đầu tải mô hình ngoại tuyến cho cặp ngôn ngữ trong luồng ngầm QThread."""
-            self.settings_panel.set_downloading_state(True, f"Đang kiểm tra gói tải {src} ➔ {tgt}...")
-            self.dl_worker = ModelDownloadWorker(self.coordinator.translator, src, tgt)
-            self.dl_worker.progress_status.connect(self.settings_panel.set_download_status)
-            self.dl_worker.finished.connect(self._on_model_download_finished)
-            self.dl_worker.start()
+            """Chuyển nút tải ở SettingsPanel sang mở Modal Quản lý Ngôn ngữ cho cặp đang chọn."""
+            self._open_language_manager(highlight_langs=(src, tgt))
 
         def _on_model_download_finished(self, success: bool, message: str):
             """Xử lý sau khi luồng tải mô hình kết thúc."""
@@ -795,6 +851,18 @@ if PYQT6_AVAILABLE:
 
         def _on_coord_error(self, err_msg: str):
             self._sync_alert(err_msg, "error")
+
+        def _on_auto_summary_toggled(self, enabled: bool):
+            """Bật/tắt chế độ tự động tóm tắt hội thoại trực tiếp trên giao diện."""
+            self.coordinator.config.enable_auto_summary = bool(enabled)
+            if hasattr(self.coordinator, "summary_manager"):
+                self.coordinator.summary_manager.enabled = bool(enabled)
+            self.coordinator.config.save_user_settings()
+            if self.is_streaming and not self.is_paused:
+                if enabled:
+                    self.summary_timer.start()
+                else:
+                    self.summary_timer.stop()
 
         def _on_summary_timer_tick(self):
             """Chạy mỗi 30-45s để tóm tắt nếu có câu thoại mới, tự ngắt khi im lặng."""

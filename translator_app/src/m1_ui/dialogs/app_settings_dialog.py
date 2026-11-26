@@ -43,7 +43,7 @@ if PYQT6_AVAILABLE:
             self.config = config
             self.current_theme = theme_name.lower()
             self.setWindowTitle("Cài đặt ứng dụng")
-            self.setFixedWidth(480)
+            self.setFixedWidth(540)
             self._init_ui()
             self._apply_theme()
 
@@ -59,6 +59,7 @@ if PYQT6_AVAILABLE:
             text_col.setSpacing(4)
 
             lbl_opt = StrongBodyLabel(title, card)
+            lbl_opt.setWordWrap(True)
             lbl_desc = CaptionLabel(description, card)
             lbl_desc.setWordWrap(True)
             text_col.addWidget(lbl_opt)

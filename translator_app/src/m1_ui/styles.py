@@ -8,23 +8,45 @@ from src.core.paths import get_asset_path
 
 FONTS_DIR = get_asset_path("fonts")
 STYLES_DIR = get_asset_path("styles")
+_FONTS_INITIALIZED = False
 
 
 def init_app_fonts() -> str:
-    """Nạp font Roboto từ assets/fonts vào QFontDatabase và trả về tên family chính ('Roboto')."""
-    if os.path.exists(FONTS_DIR):
+    """Nạp font Roboto từ assets/fonts vào QFontDatabase một lần, gắn font fallback đa hệ chữ và trả về 'Roboto'."""
+    global _FONTS_INITIALIZED
+    if _FONTS_INITIALIZED:
+        return "Roboto"
+    try:
+        from PyQt6.QtGui import QFontDatabase, QFont
+        from PyQt6.QtCore import QLoggingCategory
+    except ImportError:
         try:
-            from PyQt6.QtGui import QFontDatabase
+            from PySide6.QtGui import QFontDatabase, QFont
+            from PySide6.QtCore import QLoggingCategory
         except ImportError:
-            try:
-                from PySide6.QtGui import QFontDatabase
-            except ImportError:
-                QFontDatabase = None
+            QFontDatabase = None
+            QFont = None
+            QLoggingCategory = None
 
-        if QFontDatabase is not None:
-            for f in sorted(os.listdir(FONTS_DIR)):
-                if f.lower().endswith(".ttf"):
-                    QFontDatabase.addApplicationFont(os.path.join(FONTS_DIR, f))
+    if QLoggingCategory is not None:
+        # Font Roboto không chứa bảng OpenType cho Devanagari (script 11: Hindi/Nepali/...);
+        # Qt sẽ fallback sang font hệ thống (Noto Sans Devanagari/FreeSans), tránh log thừa.
+        QLoggingCategory.setFilterRules("qt.text.font.db.warning=false\nqt.text.font.db=false")
+
+    if QFont is not None:
+        try:
+            QFont.insertSubstitutions(
+                "Roboto",
+                ["Noto Sans", "Noto Sans Devanagari", "Noto Looped Thai", "Noto Naskh Arabic", "FreeSans", "DejaVu Sans"],
+            )
+        except Exception:
+            pass
+
+    if os.path.exists(FONTS_DIR) and QFontDatabase is not None:
+        for f in sorted(os.listdir(FONTS_DIR)):
+            if f.lower().endswith(".ttf"):
+                QFontDatabase.addApplicationFont(os.path.join(FONTS_DIR, f))
+    _FONTS_INITIALIZED = True
     return "Roboto"
 
 
@@ -728,10 +750,11 @@ def apply_fluent_theme_overrides(root, theme_name: str, skip_widgets: tuple = ()
     pal_light = THEME_PALETTE["light"]
     pal_dark = THEME_PALETTE["dark"]
     skip_set = set(skip_widgets)
+    is_light = (theme_name or "").strip().lower() == "light"
 
-    # Trợ giúp chỉ bind custom stylesheet một lần để không cộng dồn filter
+    # Trợ giúp chỉ bind custom stylesheet một lần (và chỉ bind khi thực sự bật Light mode để Dark mode không gánh repolish thừa)
     def _bind_once(widget, light_qss: str, dark_qss: str = ""):
-        if widget.property("_theme_override_bound"):
+        if not is_light or widget.property("_theme_override_bound"):
             return
         widget.setProperty("_theme_override_bound", True)
         setCustomStyleSheet(widget, light_qss, dark_qss)
@@ -766,6 +789,9 @@ def apply_fluent_theme_overrides(root, theme_name: str, skip_widgets: tuple = ()
         if w in skip_set:
             continue
         if isinstance(w, FluentLabelBase):
+            if w.property("_theme_color_bound"):
+                continue
+            w.setProperty("_theme_color_bound", True)
             if isinstance(w, CaptionLabel):
                 w.setTextColor(QColor(pal_light["text_secondary"]), QColor(pal_dark["text_secondary"]))
             else:
@@ -779,6 +805,9 @@ def apply_fluent_theme_overrides(root, theme_name: str, skip_widgets: tuple = ()
         elif isinstance(w, (LineEdit, PasswordLineEdit)):
             _bind_once(w, light_edit_qss, "")
         elif isinstance(w, NavigationWidget):
+            if w.property("_theme_color_bound"):
+                continue
+            w.setProperty("_theme_color_bound", True)
             w.setTextColor(QColor(pal_light["text_primary"]), QColor(pal_dark["text_primary"]))
             w.setIndicatorColor(QColor(pal_light["accent"]), QColor(pal_dark["accent"]))
         elif isinstance(w, NavigationPanel):

@@ -29,7 +29,7 @@ except ImportError:
     except ImportError:
         PYQT6_AVAILABLE = False
 
-from src.m1_ui.styles import THEME_PALETTE, get_theme_palette
+from src.m1_ui.styles import get_theme_palette
 from src.core.config import LanguageVoiceConfig
 
 Qt_Horizontal = getattr(Qt.Orientation, "Horizontal", getattr(Qt, "Horizontal", None))
@@ -227,7 +227,7 @@ if PYQT6_AVAILABLE:
 
             self.btn_download_model = TransparentToolButton(FIF.DOWNLOAD)
             self.btn_download_model.setFixedSize(TOOL_BTN_SIZE, TOOL_BTN_SIZE)
-            self.btn_download_model.setToolTip("Tải gói mô hình ngoại tuyến cho cặp ngôn ngữ đang chọn")
+            self.btn_download_model.setToolTip("Mở trình quản lý cài đặt gói ngôn ngữ & mô hình AI")
             self.btn_download_model.clicked.connect(self._on_download_model_clicked)
 
             self.btn_cloud_config = TransparentToolButton(FIF.SETTING)
@@ -244,10 +244,10 @@ if PYQT6_AVAILABLE:
             self.cb_mt_model = ComboBox()
             self.cb_mt_model.setFont(f_ctrl)
             self.cb_mt_model.setFixedHeight(CTRL_HEIGHT)
-            self.cb_mt_model.addItem("Tự động (Cache ➔ Offline ➔ Cloud)", userData="auto")
+            self.cb_mt_model.addItem("Argos Translate (Mặc định Offline - Hỗ trợ bắc cầu)", userData="argos")
+            self.cb_mt_model.addItem("Tự động (Cache ➔ Argos ➔ Offline ➔ Cloud)", userData="auto")
             self.cb_mt_model.addItem("MarianMT / OPUS-MT (CT2 INT8 Offline)", userData="marian_ct2")
             self.cb_mt_model.addItem("Project Bergamot (intgemm8 Offline)", userData="bergamot")
-            self.cb_mt_model.addItem("Argos Translate (Offline đa cặp)", userData="argos")
             self.cb_mt_model.addItem("NLLB-200 INT8 (Offline 200+ ngôn ngữ)", userData="nllb")
             self.cb_mt_model.addItem("M2M-100 418M (Offline 100+ ngôn ngữ)", userData="m2m100")
             self.cb_mt_model.addItem("DeepL Translator (Cloud Free)", userData="deepl")
@@ -663,44 +663,22 @@ if PYQT6_AVAILABLE:
             self._emit_settings_changed()
 
         def _on_asr_model_changed(self):
-            self.update_supported_languages(preserve_selection=True)
             self._emit_settings_changed()
 
         def _on_mt_model_changed(self):
-            self.update_supported_languages(preserve_selection=True)
             self._emit_settings_changed()
 
         def update_supported_languages(self, preserve_selection: bool = True):
             """
-            Đồng bộ danh sách ngôn ngữ hiển thị trên UI theo đúng model được chọn:
-            - Lấy supported languages từ LanguageVoiceConfig theo tên model MT & ASR.
-            - Cập nhật cb_src và cb_tgt tương ứng.
-            - Hiển thị thông báo trạng thái/hỗ trợ của model lên lbl_mt_status.
-            - Tự động cập nhật voice map tương ứng với ngôn ngữ đích.
+            Luôn hiển thị đầy đủ danh sách ngôn ngữ nguồn và đích bất kể model/API nào đang chọn,
+            đồng thời đồng bộ các model ASR, MT, TTS và giọng đọc theo ngôn ngữ hiện tại.
             """
             if not hasattr(self, "cb_src") or not hasattr(self, "cb_tgt"):
                 return
 
-            asr_key = self.cb_asr_model.currentData() if hasattr(self, "cb_asr_model") else "auto"
-            mt_key = self.cb_mt_model.currentData() if hasattr(self, "cb_mt_model") else "auto"
-            asr_key = asr_key or "auto"
-            mt_key = mt_key or "auto"
-
-            # Danh sách mã ngôn ngữ được hỗ trợ từ cấu hình
-            supported_mt = self.lang_config.MT_MODEL_LANGUAGES.get(
-                mt_key, list(self.lang_config.SUPPORTED_LANGUAGES.keys())
-            )
-            supported_asr = self.lang_config.ASR_MODEL_LANGUAGES.get(
-                asr_key, list(self.lang_config.SUPPORTED_LANGUAGES.keys())
-            )
-
-            # Ngôn ngữ nguồn (cb_src): ASR nhận diện được và MT dịch được
-            src_codes = [c for c in supported_asr if c in supported_mt]
-            if not src_codes:
-                src_codes = supported_asr or list(self.lang_config.SUPPORTED_LANGUAGES.keys())
-
-            # Ngôn ngữ đích (cb_tgt): MT hỗ trợ dịch sang
-            tgt_codes = supported_mt or list(self.lang_config.SUPPORTED_LANGUAGES.keys())
+            all_codes = list(self.lang_config.SUPPORTED_LANGUAGES.keys())
+            src_codes = all_codes
+            tgt_codes = all_codes
 
             # Lưu lại lựa chọn hiện tại nếu có
             cur_src = self._get_lang_code(self.cb_src) if preserve_selection else "vi"
