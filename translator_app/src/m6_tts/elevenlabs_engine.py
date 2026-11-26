@@ -6,13 +6,9 @@ Tích hợp trực tiếp ElevenLabs TTS API qua chuẩn REST API với cơ ch�
 API Key (xi-api-key). Hỗ trợ xuất âm thanh PCM 24000Hz trực tiếp giải mã bằng numpy.
 """
 
-import os
-import io
-import time
 import logging
-from typing import Generator, Optional, Tuple, Dict, Any
+from typing import Generator, Optional, Tuple, Dict
 import numpy as np
-import requests
 
 from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig
 
@@ -57,7 +53,18 @@ class ElevenLabsTTSEngine(BaseTTSEngine):
 
     def __init__(self, api_key: Optional[str] = None):
         self._explicit_key = api_key
-        self._session = requests.Session()
+        self._session_obj = None
+
+    @property
+    def _session(self):
+        if self._session_obj is None:
+            import requests
+            self._session_obj = requests.Session()
+        return self._session_obj
+
+    @_session.setter
+    def _session(self, val):
+        self._session_obj = val
 
     def _get_api_key(self) -> str:
         """Lấy ElevenLabs API Key từ tham số trực tiếp hoặc SecretManager (OS Keyring)."""

@@ -8,7 +8,6 @@ import os
 import logging
 import urllib.request
 from typing import Dict, List, Optional
-from pathlib import Path
 
 logger = logging.getLogger("VoiceManager")
 
@@ -97,9 +96,14 @@ class VoiceDownloadWorker(QThread):
 class VoiceManager:
     """Bộ quản lý danh mục và điều phối việc kiểm tra/tải voice packs."""
 
-    def __init__(self, catalog_path: str, models_root_dir: str):
+    def __init__(self, catalog_path: str, models_root_dir: str, extra_dirs: Optional[List[str]] = None):
         self.catalog_path = str(catalog_path)
         self.models_root_dir = str(models_root_dir)
+        self.search_dirs: List[str] = [self.models_root_dir]
+        for d in (extra_dirs or []):
+            sd = str(d)
+            if sd not in self.search_dirs:
+                self.search_dirs.append(sd)
         os.makedirs(self.models_root_dir, exist_ok=True)
         self.catalog: Dict[str, dict] = self._load_catalog()
 
@@ -131,7 +135,7 @@ class VoiceManager:
 
         for url in files:
             filename = url.split("/")[-1]
-            if not os.path.isfile(os.path.join(self.models_root_dir, filename)):
+            if not any(os.path.isfile(os.path.join(d, filename)) for d in self.search_dirs):
                 return False
         return True
 

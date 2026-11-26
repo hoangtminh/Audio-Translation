@@ -26,18 +26,39 @@ class KokoroONNXEngine(BaseTTSEngine):
         "ja_JP-kokoro-yuki": "jf_alpha",
     }
 
-    def __init__(self, model_path: str, voices_dir: str):
+    def __init__(self, model_path: str, voices_dir: str, extra_dirs: list | None = None):
         self.model_path = str(model_path)
         self.voices_dir = str(voices_dir)
+        self.search_dirs = [self.voices_dir]
+        for d in (extra_dirs or []):
+            sd = str(d)
+            if sd not in self.search_dirs:
+                self.search_dirs.append(sd)
         self._kokoro = None
         self._lock = threading.Lock()
+
+    def reload(self):
+        """Giải phóng model Kokoro đã nạp để kiểm tra lại trên đĩa."""
+        with self._lock:
+            self._kokoro = None
+
+    def _resolve_model_file(self) -> str:
+        if os.path.isfile(self.model_path):
+            return self.model_path
+        for d in self.search_dirs:
+            for fname in ("kokoro-v1.0.onnx", "kokoro-v0_19.onnx"):
+                cand = os.path.join(d, fname)
+                if os.path.isfile(cand):
+                    return cand
+        return self.model_path
 
     def _resolve_voices_file(self) -> str:
         if os.path.isfile(self.voices_dir):
             return self.voices_dir
-        combined = os.path.join(self.voices_dir, "voices-v1.0.bin")
-        if os.path.isfile(combined):
-            return combined
+        for d in self.search_dirs:
+            combined = os.path.join(d, "voices-v1.0.bin")
+            if os.path.isfile(combined):
+                return combined
         return self.voices_dir
 
     def _resolve_voice_id(self, voice_id: str) -> str:
@@ -48,21 +69,22 @@ class KokoroONNXEngine(BaseTTSEngine):
         with self._lock:
             if self._kokoro is None:
                 from kokoro_onnx import Kokoro
-                if not os.path.isfile(self.model_path):
-                    raise FileNotFoundError(f"Chưa có tệp mô hình Kokoro: {self.model_path}")
+                resolved_model = self._resolve_model_file()
+                if not os.path.isfile(resolved_model):
+                    raise FileNotFoundError(f"Chưa có tệp mô hình Kokoro: {resolved_model}")
                 voices_file = self._resolve_voices_file()
                 if not os.path.isfile(voices_file):
                     raise FileNotFoundError(f"Chưa có tệp giọng Kokoro: {voices_file}")
-                self._kokoro = Kokoro(self.model_path, voices_path=voices_file)
+                self._kokoro = Kokoro(resolved_model, voices_path=voices_file)
 
     def is_voice_available(self, voice_id: str) -> bool:
-        if not os.path.isfile(self.model_path):
+        if not os.path.isfile(self._resolve_model_file()):
             return False
         voices_file = self._resolve_voices_file()
         if os.path.isfile(voices_file):
             return True
         resolved = self._resolve_voice_id(voice_id)
-        return os.path.isfile(os.path.join(self.voices_dir, f"{resolved}.bin"))
+        return any(os.path.isfile(os.path.join(d, f"{resolved}.bin")) for d in self.search_dirs)
 
     def synthesize_stream(
         self, text: str, config: TTSConfig

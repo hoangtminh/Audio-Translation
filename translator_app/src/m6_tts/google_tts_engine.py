@@ -6,7 +6,6 @@ Tích hợp trực tiếp Google Cloud Text-to-Speech v1 API thông qua REST API
 Service Account OAuth2 (JWT Bearer Token), không làm phình to dung lượng gói cài đặt.
 """
 
-import os
 import io
 import time
 import json
@@ -16,11 +15,6 @@ import logging
 from pathlib import Path
 from typing import Generator, Optional, Tuple, Dict, Any
 import numpy as np
-import requests
-import soundfile as sf
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
-from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig
 
@@ -57,7 +51,18 @@ class GoogleCloudTTSEngine(BaseTTSEngine):
         self._cached_token: Optional[str] = None
         self._token_expiry: float = 0.0
         self._sa_info: Optional[Dict[str, Any]] = None
-        self._session = requests.Session()
+        self._session_obj = None
+
+    @property
+    def _session(self):
+        if self._session_obj is None:
+            import requests
+            self._session_obj = requests.Session()
+        return self._session_obj
+
+    @_session.setter
+    def _session(self, val):
+        self._session_obj = val
 
     def _get_credentials_json_from_keyring(self) -> str:
         """Đọc JSON Google Service Account từ SecretManager (OS Keyring)."""
@@ -125,7 +130,11 @@ class GoogleCloudTTSEngine(BaseTTSEngine):
         payload_b64 = b64url(json.dumps(payload).encode("utf-8"))
         signing_input = f"{header_b64}.{payload_b64}".encode("utf-8")
 
-        # Ký điện tử RS256 bằng private_key của Service Account
+        # Ký điện tử RS256 bằng private_key của Service Account (import lazy cryptography)
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
         private_key = load_pem_private_key(sa_info["private_key"].encode("utf-8"), password=None)
         signature = private_key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
         signed_jwt = f"{header_b64}.{payload_b64}.{b64url(signature)}"
@@ -236,6 +245,7 @@ class GoogleCloudTTSEngine(BaseTTSEngine):
         if not audio_content_b64:
             return np.array([], dtype=np.float32), 24000
 
+        import soundfile as sf
         audio_bytes = base64.b64decode(audio_content_b64)
         data, sr = sf.read(io.BytesIO(audio_bytes), dtype="float32")
         if data.ndim > 1:

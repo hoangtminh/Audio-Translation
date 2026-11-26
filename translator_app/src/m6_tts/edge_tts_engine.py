@@ -8,7 +8,6 @@ import asyncio
 import logging
 from typing import Generator
 import numpy as np
-import soundfile as sf
 
 from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig
 
@@ -69,6 +68,7 @@ class EdgeTTSEngine(BaseTTSEngine):
             if not mp3_bytes:
                 return np.array([], dtype=np.float32), 24000
 
+            import soundfile as sf
             data, sr = sf.read(io.BytesIO(mp3_bytes), dtype="float32")
             if data.ndim > 1:
                 data = data[:, 0]

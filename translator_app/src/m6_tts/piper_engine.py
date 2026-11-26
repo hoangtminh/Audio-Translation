@@ -5,12 +5,16 @@ AI Audio Translator (SOICT / HUST)
 
 import os
 import logging
-from typing import Generator
+import threading
+from typing import Dict, Generator, Tuple, Any
 import numpy as np
 
 from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig
 
 logger = logging.getLogger("PiperTTS")
+
+_PIPER_CACHE_LOCK = threading.Lock()
+_SHARED_VOICE_CACHE: Dict[Tuple[str, str], Any] = {}
 
 
 class PiperTTSEngine(BaseTTSEngine):
@@ -19,11 +23,27 @@ class PiperTTSEngine(BaseTTSEngine):
     Không yêu cầu PyTorch, tiêu thụ RAM thấp (<200MB).
     """
 
-    def __init__(self, models_dir: str):
+    def __init__(self, models_dir: str, extra_dirs: list | None = None):
         self.models_dir = str(models_dir)
+        self.search_dirs = [self.models_dir]
+        for d in (extra_dirs or []):
+            sd = str(d)
+            if sd not in self.search_dirs:
+                self.search_dirs.append(sd)
         self._loaded_voices: dict = {}
 
+    def reload(self):
+        """Xóa cache voice đã nạp để đọc lại từ đĩa sau khi cài/gỡ."""
+        self._loaded_voices.clear()
+        with _PIPER_CACHE_LOCK:
+            _SHARED_VOICE_CACHE.clear()
+
     def _get_model_paths(self, voice_id: str) -> tuple[str, str]:
+        for base_dir in self.search_dirs:
+            onnx_file = os.path.join(base_dir, f"{voice_id}.onnx")
+            json_file = os.path.join(base_dir, f"{voice_id}.onnx.json")
+            if os.path.isfile(onnx_file) and os.path.isfile(json_file):
+                return onnx_file, json_file
         onnx_file = os.path.join(self.models_dir, f"{voice_id}.onnx")
         json_file = os.path.join(self.models_dir, f"{voice_id}.onnx.json")
         return onnx_file, json_file
@@ -40,9 +60,18 @@ class PiperTTSEngine(BaseTTSEngine):
         if not self.is_voice_available(voice_id):
             raise FileNotFoundError(f"Không tìm thấy file model cho giọng: {voice_id} tại {self.models_dir}")
 
+        cache_key = (onnx_path, json_path)
+        with _PIPER_CACHE_LOCK:
+            cached = _SHARED_VOICE_CACHE.get(cache_key)
+        if cached is not None:
+            self._loaded_voices[voice_id] = cached
+            return cached
+
         from piper import PiperVoice
         voice = PiperVoice.load(onnx_path, config_path=json_path)
         self._loaded_voices[voice_id] = voice
+        with _PIPER_CACHE_LOCK:
+            _SHARED_VOICE_CACHE[cache_key] = voice
         return voice
 
     def synthesize_stream(

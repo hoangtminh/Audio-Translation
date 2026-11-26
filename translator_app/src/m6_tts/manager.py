@@ -5,7 +5,8 @@ AI Audio Translator (SOICT / HUST)
 
 import os
 import logging
-from typing import Generator, Optional
+from pathlib import Path
+from typing import Generator, Optional, List
 import numpy as np
 
 from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig
@@ -30,16 +31,19 @@ class UnifiedTTSManager:
     """
 
     def __init__(self, models_dir: Optional[str] = None, catalog_path: Optional[str] = None):
+        extra_dirs: List[str] = []
         if models_dir is None or catalog_path is None:
             try:
-                from ..core.paths import get_tts_models_dir, get_tts_catalog_path
+                from ..core.paths import get_tts_models_dir, get_tts_catalog_path, get_tts_models_dirs
                 self.models_dir = str(models_dir or get_tts_models_dir())
                 self.catalog_path = str(catalog_path or get_tts_catalog_path())
+                extra_dirs = [str(d) for d in get_tts_models_dirs()]
             except Exception:
                 try:
-                    from src.core.paths import get_tts_models_dir, get_tts_catalog_path
+                    from src.core.paths import get_tts_models_dir, get_tts_catalog_path, get_tts_models_dirs
                     self.models_dir = str(models_dir or get_tts_models_dir())
                     self.catalog_path = str(catalog_path or get_tts_catalog_path())
+                    extra_dirs = [str(d) for d in get_tts_models_dirs()]
                 except Exception:
                     base_d = Path(__file__).resolve().parent.parent.parent
                     self.models_dir = str(models_dir or (base_d / "assets" / "models" / "tts"))
@@ -48,23 +52,43 @@ class UnifiedTTSManager:
             self.models_dir = str(models_dir)
             self.catalog_path = str(catalog_path)
 
-        self.voice_mgr = VoiceManager(self.catalog_path, self.models_dir)
+        self._extra_dirs = extra_dirs
+        self.voice_mgr = VoiceManager(self.catalog_path, self.models_dir, extra_dirs=extra_dirs)
 
         # Khởi tạo các engine
-        self.piper_engine = PiperTTSEngine(self.models_dir)
-        self.sherpa_engine = SherpaTTSEngine(self.models_dir)
+        self.piper_engine = PiperTTSEngine(self.models_dir, extra_dirs=extra_dirs)
+        self.sherpa_engine = SherpaTTSEngine(self.models_dir, extra_dirs=extra_dirs)
         kokoro_model = os.path.join(self.models_dir, "kokoro-v1.0.onnx")
         if not os.path.isfile(kokoro_model):
-            kokoro_model = os.path.join(self.models_dir, "kokoro-v0_19.onnx")
+            for d in [self.models_dir] + extra_dirs:
+                cand = os.path.join(d, "kokoro-v1.0.onnx")
+                if os.path.isfile(cand):
+                    kokoro_model = cand
+                    break
+            else:
+                kokoro_model = os.path.join(self.models_dir, "kokoro-v0_19.onnx")
         self.kokoro_engine = KokoroONNXEngine(
             model_path=kokoro_model,
-            voices_dir=self.models_dir
+            voices_dir=self.models_dir,
+            extra_dirs=extra_dirs,
         )
         self.edge_engine = EdgeTTSEngine()
         self.google_engine = GoogleCloudTTSEngine()
         self.elevenlabs_engine = ElevenLabsTTSEngine()
         self.active_engine_name = "Auto"
         self.last_error: Optional[str] = None
+
+    def reload_models(self):
+        """Nạp lại danh mục giọng và xóa cache engine offline sau khi cài/gỡ model."""
+        try:
+            from src.core.paths import get_tts_models_dirs
+            self._extra_dirs = [str(d) for d in get_tts_models_dirs()]
+        except Exception:
+            pass
+        self.voice_mgr = VoiceManager(self.catalog_path, self.models_dir, extra_dirs=self._extra_dirs)
+        self.piper_engine.reload()
+        self.sherpa_engine.reload()
+        self.kokoro_engine.reload()
 
     def _resolve_engine(self, config: TTSConfig) -> tuple[BaseTTSEngine, TTSConfig]:
         """Quyết định engine thực thi dựa trên tính sẵn sàng của mô hình cục bộ hoặc yêu cầu chỉ định."""
@@ -152,13 +176,83 @@ class UnifiedTTSManager:
             "en": "en-US-JennyNeural",
             "ja": "ja-JP-NanamiNeural",
             "zh": "zh-CN-XiaoxiaoNeural",
+            "zt": "zh-TW-HsiaoChenNeural",
+            "yue": "zh-HK-HiuMaanNeural",
             "ko": "ko-KR-SunHiNeural",
             "fr": "fr-FR-DeniseNeural",
             "de": "de-DE-KatjaNeural",
             "es": "es-ES-ElviraNeural",
-            "ru": "ru-RU-SvetlanaNeural"
+            "ru": "ru-RU-SvetlanaNeural",
+            "ar": "ar-SA-ZariyahNeural",
+            "af": "af-ZA-AdriNeural",
+            "am": "am-ET-MekdesNeural",
+            "az": "az-AZ-BanuNeural",
+            "bg": "bg-BG-KalinaNeural",
+            "bn": "bn-BD-NabanitaNeural",
+            "bs": "bs-BA-VesnaNeural",
+            "ca": "ca-ES-JoanaNeural",
+            "cs": "cs-CZ-VlastaNeural",
+            "cy": "cy-GB-NiaNeural",
+            "da": "da-DK-ChristelNeural",
+            "el": "el-GR-AthinaNeural",
+            "et": "et-EE-AnuNeural",
+            "fa": "fa-IR-DilaraNeural",
+            "fi": "fi-FI-NooraNeural",
+            "ga": "ga-IE-OrlaNeural",
+            "gl": "gl-ES-SabelaNeural",
+            "gu": "gu-IN-DhwaniNeural",
+            "he": "he-IL-HilaNeural",
+            "hi": "hi-IN-SwaraNeural",
+            "hr": "hr-HR-GabrijelaNeural",
+            "hu": "hu-HU-NoemiNeural",
+            "id": "id-ID-GadisNeural",
+            "is": "is-IS-GudrunNeural",
+            "it": "it-IT-ElsaNeural",
+            "jv": "jv-ID-SitiNeural",
+            "ka": "ka-GE-EkaNeural",
+            "kk": "kk-KZ-AigulNeural",
+            "km": "km-KH-SreymomNeural",
+            "kn": "kn-IN-SapnaNeural",
+            "lo": "lo-LA-KeomanyNeural",
+            "lt": "lt-LT-OnaNeural",
+            "lv": "lv-LV-EveritaNeural",
+            "mk": "mk-MK-MarijaNeural",
+            "ml": "ml-IN-SobhanaNeural",
+            "mn": "mn-MN-YesuiNeural",
+            "mr": "mr-IN-AarohiNeural",
+            "ms": "ms-MY-YasminNeural",
+            "mt": "mt-MT-GraceNeural",
+            "my": "my-MM-NilarNeural",
+            "nb": "nb-NO-PernilleNeural",
+            "no": "nb-NO-PernilleNeural",
+            "ne": "ne-NP-HemkalaNeural",
+            "nl": "nl-NL-ColetteNeural",
+            "pb": "pt-BR-FranciscaNeural",
+            "pl": "pl-PL-ZofiaNeural",
+            "ps": "ps-AF-LatifaNeural",
+            "pt": "pt-PT-RaquelNeural",
+            "ro": "ro-RO-AlinaNeural",
+            "si": "si-LK-ThiliniNeural",
+            "sk": "sk-SK-ViktoriaNeural",
+            "sl": "sl-SI-PetraNeural",
+            "so": "so-SO-UbaxNeural",
+            "sq": "sq-AL-AnilaNeural",
+            "sr": "sr-RS-SophieNeural",
+            "su": "su-ID-TutiNeural",
+            "sv": "sv-SE-SofieNeural",
+            "sw": "sw-KE-ZuriNeural",
+            "ta": "ta-IN-PallaviNeural",
+            "te": "te-IN-ShrutiNeural",
+            "th": "th-TH-PremwadeeNeural",
+            "tl": "fil-PH-BlessicaNeural",
+            "tr": "tr-TR-EmelNeural",
+            "uk": "uk-UA-PolinaNeural",
+            "ur": "ur-PK-UzmaNeural",
+            "uz": "uz-UZ-MadinaNeural",
+            "zu": "zu-ZA-ThandoNeural",
         }
-        fallback_voice = fallback_voices.get(config.language, "en-US-JennyNeural")
+        short_lang = (config.language or "en").lower().split("-")[0]
+        fallback_voice = fallback_voices.get(short_lang, "en-US-JennyNeural")
         fallback_cfg = TTSConfig(
             voice_id=fallback_voice,
             language=config.language,
