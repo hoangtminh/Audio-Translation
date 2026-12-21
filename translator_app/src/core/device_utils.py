@@ -49,14 +49,40 @@ def run_wpctl_status_cached(timeout: float = 1.5, force_refresh: bool = False) -
     return res.stdout
 
 
+def parse_pipewire_target_id(device_id: Optional[str]) -> Optional[str]:
+    """Trích xuất ID node PipeWire hoặc tên thiết bị hợp lệ, bỏ qua 'default'/'auto'/'none'."""
+    if not device_id:
+        return None
+    cleaned = str(device_id).strip()
+    lower = cleaned.lower()
+    if not cleaned or lower.startswith("default") or lower.startswith("auto") or lower == "none":
+        return None
+    m = re.match(r"^\[?(\d+)\]?", cleaned)
+    return m.group(1) if m else cleaned
+
+
 def _clean_table_line(line: str) -> str:
     """Loại bỏ các ký tự phân tách bảng dạng box-drawing từ wpctl status."""
     return line.replace("│", "").replace("├─", "").replace("└─", "").strip()
 
 
+def _is_internal_router_node(name: str) -> bool:
+    """Nhận diện Null Sink tạm dùng cho System Audio Router để ẩn khỏi các danh sách UI."""
+    lower = (name or "").strip().lower()
+    return any(
+        tok in lower
+        for tok in (
+            "translator_speaker_input",
+            "ai translator system audio",
+        )
+    )
+
+
 def _is_blocked_loopback_source(name: str) -> bool:
     """Loại bỏ nguồn monitor/ảo của đầu ra để tránh tự thu vòng lặp."""
     lower = (name or "").strip().lower()
+    if _is_internal_router_node(lower):
+        return True
     blocked_tokens = (
         "virtual_translator",
         "monitor of",
@@ -65,6 +91,22 @@ def _is_blocked_loopback_source(name: str) -> bool:
         "echo-cancel-sink",
     )
     return any(tok in lower for tok in blocked_tokens)
+
+
+def _is_virtual_translator_sink(name: str) -> bool:
+    """Nhận diện sink nội bộ của chính app (Virtual Mic / Echo Cancel / Capture Sink) để loại khỏi danh sách Loa đầu vào."""
+    lower = (name or "").strip().lower()
+    if _is_internal_router_node(lower):
+        return True
+    return any(
+        tok in lower
+        for tok in (
+            "virtual_translator",
+            "virtual mic sink",
+            "echo cancellation sink",
+            "echo-cancel-sink",
+        )
+    )
 
 
 def _is_aec_source(name: str) -> bool:
@@ -81,6 +123,38 @@ def _is_aec_source(name: str) -> bool:
     )
 
 
+def _insert_prioritized_device(devices: List[Dict], dev_dict: Dict) -> None:
+    """Chèn thiết bị vào đầu nếu là AEC hoặc Default (sau AEC), ngược lại thêm cuối."""
+    if dev_dict.get("is_aec"):
+        devices.insert(0, dev_dict)
+    elif dev_dict.get("is_default") and not (devices and devices[0].get("is_aec")):
+        devices.insert(0, dev_dict)
+    else:
+        devices.append(dev_dict)
+
+
+def _inspect_wpctl_node_description(dev_id: str, fallback_name: str) -> str:
+    """Truy vấn `node.description` từ `wpctl inspect` nếu tên node thô chưa đủ rõ."""
+    raw_lower = fallback_name.lower()
+    if any(tok in raw_lower for tok in ("echo", "aec", "virtual_translator")):
+        return fallback_name
+    try:
+        insp = subprocess.run(
+            ["wpctl", "inspect", dev_id],
+            capture_output=True,
+            text=True,
+            timeout=0.3,
+        )
+        for line in insp.stdout.splitlines():
+            if "node.description" in line:
+                m_desc = re.search(r'node\.description\s*=\s*"([^"]+)"', line)
+                if m_desc:
+                    return m_desc.group(1)
+    except Exception:
+        pass
+    return fallback_name
+
+
 def _parse_wpctl_devices(stdout: str, device_type: str = "source") -> List[Dict]:
     """Phân tích đầu ra `wpctl status` thành danh sách device dict cho 'source' hoặc 'sink'."""
     is_source = (device_type.lower() == "source")
@@ -91,11 +165,10 @@ def _parse_wpctl_devices(stdout: str, device_type: str = "source") -> List[Dict]
 
     devices: List[Dict] = []
     seen_ids: Set[str] = set()
-    lines = stdout.splitlines()
     in_audio = False
     current_section: Optional[str] = None
 
-    for line in lines:
+    for line in stdout.splitlines():
         clean_line = line.strip()
         if clean_line == "Audio":
             in_audio = True
@@ -119,98 +192,73 @@ def _parse_wpctl_devices(stdout: str, device_type: str = "source") -> List[Dict]
             continue
 
         line_content = _clean_table_line(line)
+        is_target_section = (current_section == target_section_name)
+        is_filter_entry = (current_section == "filters" and filter_tag in line_content)
+        if not (is_target_section or is_filter_entry):
+            continue
 
-        if current_section == target_section_name:
-            m = re.match(r"^(\*?)\s*(\d+)\.\s+([^\[]+)", line_content)
-            if m:
-                is_default = bool(m.group(1))
-                dev_id = m.group(2).strip()
-                dev_name = m.group(3).strip()
-                if is_source and _is_blocked_loopback_source(dev_name):
-                    continue
-                if dev_id not in seen_ids:
-                    seen_ids.add(dev_id)
-                    is_aec = _is_aec_source(dev_name) if is_source else False
-                    name_label = f"[{dev_id}] {dev_name}" + (" (Default)" if is_default else "")
-                    dev_dict = {
-                        "id": dev_id,
-                        "name": name_label,
-                        "channels": default_channels,
-                        "sample_rate": default_rate,
-                        "is_default": is_default,
-                        "is_aec": is_aec,
-                    }
-                    if is_aec:
-                        devices.insert(0, dev_dict)
-                    elif is_default and not (devices and devices[0].get("is_aec")):
-                        devices.insert(0, dev_dict)
-                    else:
-                        devices.append(dev_dict)
+        m = re.match(r"^(\*?)\s*(\d+)\.\s+([^\[]+)", line_content)
+        if not m:
+            continue
 
-        elif current_section == "filters" and filter_tag in line_content:
-            m = re.match(r"^(\*?)\s*(\d+)\.\s+([^\[]+)", line_content)
-            if m:
-                is_default = bool(m.group(1))
-                dev_id = m.group(2).strip()
-                raw_name = m.group(3).strip()
+        is_default = bool(m.group(1))
+        dev_id = m.group(2).strip()
+        raw_name = m.group(3).strip()
+        if dev_id in seen_ids:
+            continue
 
-                if is_source:
-                    if _is_blocked_loopback_source(raw_name):
-                        continue
-                    if dev_id not in seen_ids:
-                        seen_ids.add(dev_id)
-                        dev_name = raw_name
-                        raw_lower = raw_name.lower()
-                        if not any(tok in raw_lower for tok in ("echo", "aec", "virtual_translator")):
-                            try:
-                                insp = subprocess.run(
-                                    ["wpctl", "inspect", dev_id],
-                                    capture_output=True,
-                                    text=True,
-                                    timeout=0.3
-                                )
-                                for l in insp.stdout.splitlines():
-                                    if "node.description" in l:
-                                        m_desc = re.search(r'node\.description\s*=\s*\"([^\"]+)\"', l)
-                                        if m_desc:
-                                            dev_name = m_desc.group(1)
-                                            break
-                            except Exception:
-                                pass
-                        if _is_blocked_loopback_source(dev_name):
-                            continue
-                        is_aec = _is_aec_source(dev_name) or _is_aec_source(raw_name)
-                        name_label = f"[{dev_id}] {dev_name}" + (" (Default)" if is_default else "")
-                        dev_dict = {
-                            "id": dev_id,
-                            "name": name_label,
-                            "channels": 1,
-                            "sample_rate": 16000,
-                            "is_default": is_default,
-                            "is_aec": is_aec,
-                        }
-                        if is_aec:
-                            devices.insert(0, dev_dict)
-                        elif is_default and not (devices and devices[0].get("is_aec")):
-                            devices.insert(0, dev_dict)
-                        else:
-                            devices.append(dev_dict)
-                else:
-                    if dev_id not in seen_ids:
-                        seen_ids.add(dev_id)
-                        is_virtual = "Virtual_Translator" in raw_name
-                        name_label = f"[{dev_id}] PipeWire Virtual Mic Sink" if is_virtual else f"[{dev_id}] {raw_name}"
-                        dev_dict = {
-                            "id": dev_id,
-                            "name": name_label,
-                            "channels": 2,
-                            "sample_rate": 48000,
-                            "is_default": is_virtual
-                        }
-                        if is_virtual:
-                            devices.insert(0, dev_dict)
-                        else:
-                            devices.append(dev_dict)
+        if is_target_section:
+            if is_source and _is_blocked_loopback_source(raw_name):
+                continue
+            if not is_source and _is_internal_router_node(raw_name):
+                continue
+            seen_ids.add(dev_id)
+            is_aec = _is_aec_source(raw_name) if is_source else False
+            dev_dict = {
+                "id": dev_id,
+                "name": f"[{dev_id}] {raw_name}" + (" (Default)" if is_default else ""),
+                "channels": default_channels,
+                "sample_rate": default_rate,
+                "is_default": is_default,
+                "is_aec": is_aec,
+            }
+            _insert_prioritized_device(devices, dev_dict)
+            continue
+
+        # Filters section
+        if is_source:
+            if _is_blocked_loopback_source(raw_name):
+                continue
+            seen_ids.add(dev_id)
+            dev_name = _inspect_wpctl_node_description(dev_id, raw_name)
+            if _is_blocked_loopback_source(dev_name):
+                continue
+            is_aec = _is_aec_source(dev_name) or _is_aec_source(raw_name)
+            dev_dict = {
+                "id": dev_id,
+                "name": f"[{dev_id}] {dev_name}" + (" (Default)" if is_default else ""),
+                "channels": 1,
+                "sample_rate": 16000,
+                "is_default": is_default,
+                "is_aec": is_aec,
+            }
+            _insert_prioritized_device(devices, dev_dict)
+        else:
+            if _is_internal_router_node(raw_name):
+                continue
+            seen_ids.add(dev_id)
+            is_virtual = "Virtual_Translator" in raw_name
+            dev_dict = {
+                "id": dev_id,
+                "name": f"[{dev_id}] PipeWire Virtual Mic Sink" if is_virtual else f"[{dev_id}] {raw_name}",
+                "channels": 2,
+                "sample_rate": 48000,
+                "is_default": is_virtual,
+            }
+            if is_virtual:
+                devices.insert(0, dev_dict)
+            else:
+                devices.append(dev_dict)
 
     return devices
 
@@ -235,18 +283,19 @@ def query_pipewire_all_devices(
 
         if sources or sinks:
             if not sources:
-                sources = _query_alsa_sources(set())
+                sources = _query_alsa_sources()
             return sources, sinks
 
         if attempt < retries - 1:
             time.sleep(delay)
 
-    return _query_alsa_sources(set()), []
+    return _query_alsa_sources(), []
 
 
-def _query_alsa_sources(seen_ids: Set[str]) -> List[Dict]:
+def _query_alsa_sources() -> List[Dict]:
     """Quét fallback micro phần cứng qua `arecord -l` khi PipeWire không có source."""
     devices: List[Dict] = []
+    seen_ids: Set[str] = set()
     try:
         res_alsa = subprocess.run(["arecord", "-l"], capture_output=True, text=True, timeout=1.5)
         if res_alsa.returncode == 0:
@@ -283,18 +332,16 @@ def query_pipewire_devices(
 
     for attempt in range(retries):
         devices: List[Dict] = []
-        seen_ids: Set[str] = set()
 
         try:
             stdout = run_wpctl_status_cached(timeout=1.5)
             if stdout:
                 devices = _parse_wpctl_devices(stdout, device_type=device_type)
-                seen_ids = {d["id"] for d in devices}
         except Exception as e:
             logger.debug(f"[DeviceUtils] Lỗi khi quét wpctl ({device_type}): {e}")
 
         if is_source and not devices:
-            devices = _query_alsa_sources(seen_ids)
+            devices = _query_alsa_sources()
 
         if devices:
             return devices
@@ -303,3 +350,40 @@ def query_pipewire_devices(
             time.sleep(delay)
 
     return []
+
+
+def extract_speaker_input_devices(sinks: List[Dict]) -> List[Dict]:
+    """
+    Lọc danh sách Speaker Sink thật từ danh sách PipeWire Sinks để làm đầu vào M2
+    (loại bỏ Virtual Mic Sink / Echo Cancellation Sink của chính ứng dụng).
+    """
+    speaker_devices: List[Dict] = []
+    seen_ids: Set[str] = set()
+    for dev in sinks or []:
+        dev_name = str(dev.get("name", ""))
+        if _is_virtual_translator_sink(dev_name):
+            continue
+        dev_id = str(dev.get("id", dev_name))
+        if not dev_id or dev_id in seen_ids:
+            continue
+        seen_ids.add(dev_id)
+        item = {
+            "id": dev_id,
+            "name": f"[Loa] {dev_name}",
+            "raw_name": dev_name,
+            "channels": int(dev.get("channels", 2)),
+            "sample_rate": int(dev.get("sample_rate", 48000)),
+            "is_default": bool(dev.get("is_default", False)),
+            "is_speaker_monitor": True,
+        }
+        if item["is_default"]:
+            speaker_devices.insert(0, item)
+        else:
+            speaker_devices.append(item)
+    return speaker_devices
+
+
+def query_pipewire_speaker_devices(retries: int = 3, delay: float = 0.15) -> List[Dict]:
+    """Liệt kê các Loa / tai nghe hệ thống (Audio/Sink vật lý) khả dụng cho chế độ thu System Audio."""
+    sinks = query_pipewire_devices(device_type="sink", retries=retries, delay=delay)
+    return extract_speaker_input_devices(sinks)

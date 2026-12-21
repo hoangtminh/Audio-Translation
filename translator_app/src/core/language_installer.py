@@ -164,6 +164,66 @@ class LanguagePackInstaller:
                     pass
             raise
 
+    def _install_http_files(self, spec, progress_cb: ProgressCallback, cancel_check: CancelCallback) -> None:
+        target_dir = get_writable_model_dir(spec.category_subdir, spec.subpath)
+        n_urls = max(1, len(spec.source_urls))
+        for idx, url in enumerate(spec.source_urls):
+            fname = url.split("/")[-1]
+            dest = target_dir / fname
+            if dest.is_file() and dest.stat().st_size > 1000:
+                continue
+            s_pct = 25 + int((idx / n_urls) * 70)
+            e_pct = 25 + int(((idx + 1) / n_urls) * 70)
+            self._download_file_stream(
+                url, dest, progress_cb=progress_cb, cancel_check=cancel_check,
+                pct_start=s_pct, pct_end=e_pct, label=fname,
+            )
+
+    def _install_tar_bz2(self, spec, progress_cb: ProgressCallback, cancel_check: CancelCallback) -> None:
+        asr_root = get_writable_model_dir(spec.category_subdir)
+        target_dir = asr_root / spec.subpath
+        url = spec.source_urls[0]
+        archive_name = url.split("/")[-1]
+        archive_path = asr_root / archive_name
+
+        self._download_file_stream(
+            url, archive_path, progress_cb=progress_cb, cancel_check=cancel_check,
+            pct_start=25, pct_end=80, label=spec.name,
+        )
+        _emit(progress_cb, 85, f"Đang giải nén {archive_name}...")
+        extracted_dirs_before = {p.name for p in asr_root.iterdir() if p.is_dir()}
+        with tarfile.open(archive_path, "r:bz2") as tar:
+            tar.extractall(path=asr_root)
+        if archive_path.exists():
+            archive_path.unlink()
+
+        extracted_dirs_after = [
+            p for p in asr_root.iterdir()
+            if p.is_dir() and p.name not in extracted_dirs_before
+        ]
+        if extracted_dirs_after:
+            cand = extracted_dirs_after[0]
+            if cand != target_dir:
+                if target_dir.exists():
+                    shutil.rmtree(target_dir)
+                cand.rename(target_dir)
+
+    @staticmethod
+    def _install_faster_whisper(spec, progress_cb: ProgressCallback) -> None:
+        from faster_whisper import WhisperModel
+        target_dir = get_writable_model_dir(spec.category_subdir, spec.subpath)
+        _emit(progress_cb, 30, f"Đang tải mô hình Faster-Whisper '{spec.repo_id}'...")
+        WhisperModel(spec.repo_id, device="cpu", compute_type="int8", download_root=str(target_dir))
+        if not (target_dir / "model.bin").is_file():
+            for mb in target_dir.rglob("model.bin"):
+                snap_dir = mb.parent
+                if snap_dir != target_dir:
+                    for item in snap_dir.iterdir():
+                        dest_item = target_dir / item.name
+                        if not dest_item.exists():
+                            shutil.copy2(item, dest_item) if item.is_file() else shutil.copytree(item, dest_item)
+                    break
+
     def install_pack(
         self,
         pack_id: str,
@@ -194,93 +254,35 @@ class LanguagePackInstaller:
 
         try:
             if spec.source_type == "http_file":
-                target_dir = get_writable_model_dir(spec.category_subdir, spec.subpath)
-                n_urls = max(1, len(spec.source_urls))
-                for idx, url in enumerate(spec.source_urls):
-                    fname = url.split("/")[-1]
-                    dest = target_dir / fname
-                    if dest.is_file() and dest.stat().st_size > 1000:
-                        continue
-                    s_pct = 25 + int((idx / n_urls) * 70)
-                    e_pct = 25 + int(((idx + 1) / n_urls) * 70)
-                    self._download_file_stream(
-                        url, dest, progress_cb=progress_cb, cancel_check=cancel_check,
-                        pct_start=s_pct, pct_end=e_pct, label=fname
-                    )
-
+                self._install_http_files(spec, progress_cb, cancel_check)
             elif spec.source_type == "tar_bz2":
-                asr_root = get_writable_model_dir(spec.category_subdir)
-                target_dir = asr_root / spec.subpath
-                url = spec.source_urls[0]
-                archive_name = url.split("/")[-1]
-                archive_path = asr_root / archive_name
-
-                self._download_file_stream(
-                    url, archive_path, progress_cb=progress_cb, cancel_check=cancel_check,
-                    pct_start=25, pct_end=80, label=spec.name
-                )
-                _emit(progress_cb, 85, f"Đang giải nén {archive_name}...")
-                extracted_dirs_before = {p.name for p in asr_root.iterdir() if p.is_dir()}
-                with tarfile.open(archive_path, "r:bz2") as tar:
-                    tar.extractall(path=asr_root)
-                if archive_path.exists():
-                    archive_path.unlink()
-
-                extracted_dirs_after = [
-                    p for p in asr_root.iterdir()
-                    if p.is_dir() and p.name not in extracted_dirs_before
-                ]
-                if extracted_dirs_after:
-                    cand = extracted_dirs_after[0]
-                    if cand != target_dir:
-                        if target_dir.exists():
-                            shutil.rmtree(target_dir)
-                        cand.rename(target_dir)
-
+                self._install_tar_bz2(spec, progress_cb, cancel_check)
             elif spec.source_type == "argos_bridge":
-                ok, msg = self.install_argos_pair(
+                return self.install_argos_pair(
                     "en", spec.argos_lang, bidirectional=True, allow_pivot=False,
-                    progress_cb=progress_cb, cancel_check=cancel_check
+                    progress_cb=progress_cb, cancel_check=cancel_check,
                 )
-                self.registry.invalidate_cache()
-                return ok, msg
-
             elif spec.source_type == "hf_snapshot":
                 from huggingface_hub import snapshot_download
                 target_dir = get_writable_model_dir(spec.category_subdir, spec.subpath)
                 _emit(progress_cb, 30, f"Đang tải {spec.name} từ Hugging Face ({spec.repo_id})...")
                 dl_kwargs = {"repo_id": spec.repo_id, "local_dir": str(target_dir)}
-                if getattr(spec, "allow_patterns", None):
+                if spec.allow_patterns:
                     dl_kwargs["allow_patterns"] = list(spec.allow_patterns)
                 snapshot_download(**dl_kwargs)
-
             elif spec.source_type == "faster_whisper":
-                from faster_whisper import WhisperModel
-                target_dir = get_writable_model_dir(spec.category_subdir, spec.subpath)
-                _emit(progress_cb, 30, f"Đang tải mô hình Faster-Whisper '{spec.repo_id}'...")
-                WhisperModel(spec.repo_id, device="cpu", compute_type="int8", download_root=str(target_dir))
-                # Nếu WhisperModel tạo subfolder models--Systran--faster-whisper-..., giữ download_root hợp lệ hoặc chuẩn hóa
-                if not (target_dir / "model.bin").is_file():
-                    for mb in target_dir.rglob("model.bin"):
-                        snap_dir = mb.parent
-                        if snap_dir != target_dir:
-                            for item in snap_dir.iterdir():
-                                dest_item = target_dir / item.name
-                                if not dest_item.exists():
-                                    shutil.copy2(item, dest_item) if item.is_file() else shutil.copytree(item, dest_item)
-                            break
+                self._install_faster_whisper(spec, progress_cb)
 
-            self.registry.invalidate_cache()
             _emit(progress_cb, 100, f"Đã cài đặt xong: {spec.name}")
             return True, f"Đã cài đặt thành công {spec.name}."
 
         except InterruptedError as e:
-            self.registry.invalidate_cache()
             return False, str(e)
         except Exception as e:
             logger.error(f"[LanguageInstaller] Lỗi cài đặt {pack_id}: {e}")
-            self.registry.invalidate_cache()
             return False, f"Lỗi cài đặt {spec.name}: {e}"
+        finally:
+            self.registry.invalidate_cache()
 
     def install_argos_pair(
         self,
@@ -359,7 +361,6 @@ class LanguagePackInstaller:
             if not ok:
                 return False, msg
 
-        self.registry.invalidate_cache()
         _emit(progress_cb, 100, f"Đã hoàn tất cài đặt ngôn ngữ {lang_code.upper()}.")
         return True, f"Đã hoàn tất cài đặt gói ngôn ngữ {lang_code.upper()}."
 
@@ -369,25 +370,17 @@ class LanguagePackInstaller:
         if not spec:
             return False, f"Không tìm thấy gói '{pack_id}'."
 
+        removed_any = False
         if spec.source_type == "argos_bridge":
             from src.m5_mt.argos_engine import ArgosMTEngine
             engine = ArgosMTEngine(models_dir=str(get_translation_model_dir()))
-            removed = engine.uninstall_language(spec.argos_lang)
-            for loc in self.registry.find_pack_locations(pack_id):
-                if loc.is_dir():
-                    try:
-                        shutil.rmtree(loc)
-                        removed = True
-                    except OSError:
-                        pass
-            self.registry.invalidate_cache()
-            return (True, f"Đã gỡ bỏ {spec.name}.") if removed else (False, f"Không có dữ liệu {spec.name} để gỡ.")
+            removed_any = engine.uninstall_language(spec.argos_lang)
 
         locs = self.registry.find_pack_locations(pack_id)
-        if not locs:
+        if not locs and not removed_any:
+            self.registry.invalidate_cache()
             return False, f"{spec.name} chưa được cài đặt."
 
-        removed_any = False
         for loc in locs:
             try:
                 if loc.is_dir():
@@ -426,7 +419,6 @@ class LanguagePackInstaller:
             if ok:
                 removed_names.append(spec.name)
 
-        self.registry.invalidate_cache()
         if not removed_names and not kept_shared:
             return False, f"Ngôn ngữ {lang_code.upper()} chưa có model cục bộ để gỡ."
         msg = f"Đã gỡ: {', '.join(removed_names)}." if removed_names else "Không có gói riêng để gỡ."

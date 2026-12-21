@@ -52,6 +52,30 @@ class SecretManager:
         return str(config_dir / ".secrets.json")
 
     @classmethod
+    def _read_fallback_dict(cls, path: str) -> Dict[str, str]:
+        if not os.path.exists(path):
+            return {}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            return loaded if isinstance(loaded, dict) else {}
+        except Exception:
+            return {}
+
+    @classmethod
+    def _write_fallback_dict(cls, path: str, data: Dict[str, str]) -> None:
+        if not data:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        try:
+            os.chmod(path, 0o600)
+        except Exception:
+            pass
+
+    @classmethod
     def _is_usable_keyring(cls) -> bool:
         """Kiểm tra hệ thống có backend Keyring thực sự an toàn hay không (tránh PlaintextKeyring làm fallback chính)."""
         if not HAS_KEYRING:
@@ -105,13 +129,7 @@ class SecretManager:
 
         # 2. Fallback an toàn tại thư mục cấu hình OS của user (chmod 600, ngoài app/)
         fallback_file = cls._get_fallback_file()
-        data = {}
-        if os.path.exists(fallback_file):
-            try:
-                with open(fallback_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            except Exception:
-                data = {}
+        data = cls._read_fallback_dict(fallback_file)
 
         if secret_val:
             data[key_name] = secret_val
@@ -119,16 +137,7 @@ class SecretManager:
             data.pop(key_name, None)
 
         try:
-            if not data:
-                if os.path.exists(fallback_file):
-                    os.remove(fallback_file)
-                return True
-            with open(fallback_file, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-            try:
-                os.chmod(fallback_file, 0o600)
-            except Exception:
-                pass
+            cls._write_fallback_dict(fallback_file, data)
             with cls._lock:
                 cls._fallback_mtime_ns = cls._fallback_file_mtime(fallback_file)
             return True
@@ -139,22 +148,12 @@ class SecretManager:
     @classmethod
     def _remove_from_fallback_file(cls, key_name: str) -> None:
         fallback_file = cls._get_fallback_file()
-        if not os.path.exists(fallback_file):
+        data = cls._read_fallback_dict(fallback_file)
+        if key_name not in data:
             return
+        data.pop(key_name, None)
         try:
-            with open(fallback_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict) and key_name in data:
-                data.pop(key_name, None)
-                if not data:
-                    os.remove(fallback_file)
-                else:
-                    with open(fallback_file, "w", encoding="utf-8") as f:
-                        json.dump(data, f, indent=2, ensure_ascii=False)
-                    try:
-                        os.chmod(fallback_file, 0o600)
-                    except Exception:
-                        pass
+            cls._write_fallback_dict(fallback_file, data)
         except Exception:
             pass
 
@@ -181,15 +180,10 @@ class SecretManager:
                 pass
 
         # 2. Đọc từ file fallback user-dir (nếu có)
-        if not val_out and os.path.exists(fallback_file):
-            try:
-                with open(fallback_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    val = data.get(key_name, "")
-                    if val:
-                        val_out = str(val).strip()
-            except Exception:
-                pass
+        if not val_out:
+            val = cls._read_fallback_dict(fallback_file).get(key_name, "")
+            if val:
+                val_out = str(val).strip()
 
         with cls._lock:
             cls._fallback_mtime_ns = cls._fallback_file_mtime(fallback_file)

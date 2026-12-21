@@ -21,7 +21,6 @@ logger = logging.getLogger("RuntimeCache")
 _CACHE_VERSION = 1
 _LOCK = threading.RLock()
 _MEMORY_CACHE: Optional[Dict[str, Any]] = None
-_CACHE_DIRTY: bool = False
 
 
 def get_runtime_cache_path() -> Path:
@@ -61,7 +60,6 @@ def _load_locked() -> Dict[str, Any]:
 def _save_locked(data: Dict[str, Any]) -> None:
     cache_path = get_runtime_cache_path()
     try:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         fd, tmp_name = tempfile.mkstemp(prefix=".startup_cache_", suffix=".tmp", dir=str(cache_path.parent))
         try:

@@ -40,18 +40,19 @@ class AudioConfig:
 
 @dataclass
 class VADConfig:
-    silence_threshold: float = 0.04    # Ngưỡng năng lượng RMS
-    silence_frames_limit: int = 17     # Ngưỡng dự phòng khi tắt dynamic_hangover (~510ms)
-    min_speech_frames: int = 8         # Tối thiểu ~240ms để lọc bỏ tiếng quạt/thở
+    silence_threshold: float = 0.05    # Ngưỡng năng lượng RMS
+    silence_frames_limit: int = 22     # Ngưỡng dự phòng khi tắt dynamic_hangover (~660ms)
+    min_speech_frames: int = 4         # Tối thiểu ~120ms để giữ từ/đuôi câu ngắn sau AEC mà vẫn lọc xung nhiễu
     max_segment_seconds: float = 9.0   # Ngưỡng trần (8-10s) kích hoạt Soft-split
     min_chunk_duration: float = 1.0    # Ngưỡng thời lượng tối thiểu khi dùng chế độ tĩnh
-    micropause_frames_limit: int = 10  # Ngưỡng ngắt vi mô khi dùng chế độ tĩnh
-    pre_speech_frames: int = 10        # Số frame đệm trước (~300ms) chống nuốt 1-2 từ đầu câu
+    micropause_frames_limit: int = 15  # Ngưỡng ngắt vi mô khi dùng chế độ tĩnh (~450ms)
+    pre_speech_frames: int = 16        # Số frame đệm trước (~480ms) chống nuốt từ đầu câu
     dynamic_hangover: bool = True      # Co giãn ngưỡng chờ im lặng động theo thời lượng câu
-    hangover_early_ms: int = 700       # Đầu câu (0 - 3s): 650 - 750ms
-    hangover_mid_ms: int = 400         # Giữa câu (3 - 6s): 350 - 450ms
-    hangover_ceil_ms: int = 180        # Chạm trần (6 - 8s): 150 - 200ms
+    hangover_early_ms: int = 900       # Đầu câu (0 - 3s): 900ms giữ mạch nói khi ngập ngừng/ậm ừ ngắn
+    hangover_mid_ms: int = 650         # Giữa câu (3 - 6s): 650ms tránh ngắt khi lấy hơi giữa mệnh đề
+    hangover_ceil_ms: int = 450        # Sàn tối thiểu (>= 6s): 450ms tránh cắt cụt giữa câu khi dừng ngắn/AEC nén âm
     soft_split_window_sec: float = 2.0 # Cửa sổ quét cực tiểu RMS trong 1.5 - 2.4s cuối
+    silero_threshold: float = 0.35     # Ngưỡng Silero VAD (hạ xuống 0.35 để bắt được tiếng méo nhẹ sau AEC)
 
 
 @dataclass
@@ -65,6 +66,9 @@ class ASRConfig:
     postprocess_mode: str = "auto"    # "auto" | "always" | "off" (khôi phục dấu câu & hoa/thường đa ngữ)
     restore_punctuation: bool = True
     restore_casing: bool = True
+    streaming_hop_ms: int = 400       # Chu kỳ lặp nhận diện nháp (ms)
+    streaming_min_audio_ms: int = 750 # Độ dài audio tối thiểu trước lần stream đầu tiên (ms)
+    streaming_safety_max_seconds: float = 15.0  # Ngưỡng trần an toàn khi 1 câu đơn không dứt
     download_root: Optional[str] = None  # Thư mục lưu cache model (~/.cache/...)
     hf_token: Optional[str] = None       # Hugging Face Access Token
 
@@ -309,6 +313,11 @@ EDGE_TTS_DEFAULT_VOICES: Dict[str, Dict[str, str]] = {
 }
 
 
+def normalize_lang_code(lang_code: str) -> str:
+    """Chuẩn hóa mã ngôn ngữ về mã gốc 2-3 ký tự (vd: 'en-US' -> 'en')."""
+    return (lang_code or "").lower().split("-")[0].strip()
+
+
 @dataclass
 class LanguageVoiceConfig:
     """
@@ -317,19 +326,7 @@ class LanguageVoiceConfig:
     - Argos Translate là engine MT mặc định ban đầu (hỗ trợ trực tiếp hoặc bắc cầu qua 'en').
     """
     # 1. Toàn bộ ngôn ngữ được hệ thống hỗ trợ chuẩn hóa (9 core + tất cả ngôn ngữ mở rộng từ các module)
-    SUPPORTED_LANGUAGES: Dict[str, str] = field(default_factory=lambda: {
-        "vi": "Tiếng Việt",
-        "en": "English",
-        "ja": "日本語 (Japanese)",
-        "zh": "中文 (Chinese)",
-        "ko": "한국어 (Korean)",
-        "fr": "Français (French)",
-        "de": "Deutsch (German)",
-        "es": "Español (Spanish)",
-        "ru": "Русский (Russian)",
-        **{c: name for c, name in ALL_LANGUAGE_NAMES.items()
-           if c not in ("vi", "en", "ja", "zh", "ko", "fr", "de", "es", "ru")}
-    })
+    SUPPORTED_LANGUAGES: Dict[str, str] = field(default_factory=lambda: dict(ALL_LANGUAGE_NAMES))
 
     # Nhãn hiển thị trên giao diện người dùng
     LANGUAGE_LABELS: Dict[str, str] = field(default_factory=lambda: {
@@ -369,26 +366,7 @@ class LanguageVoiceConfig:
         "funasr_onnx": ["zh", "en", "ja", "ko", "yue"],
     })
 
-    # 4. Ánh xạ tổng hợp theo tên model (Model Name -> Danh sách mã ngôn ngữ hỗ trợ)
-    MODEL_SUPPORTED_LANGUAGES: Dict[str, List[str]] = field(default_factory=lambda: {
-        # MT Engines
-        "argos": list(ARGOS_SUPPORTED_LANGUAGES),
-        "auto": list(ALL_SUPPORTED_LANGUAGE_CODES),
-        "marian_ct2": list(ALL_SUPPORTED_LANGUAGE_CODES),
-        "bergamot": list(BERGAMOT_SUPPORTED_LANGUAGES),
-        "nllb": list(NLLB_SUPPORTED_LANGUAGES),
-        "m2m100": list(M2M100_SUPPORTED_LANGUAGES),
-        "deepl": list(DEEPL_ALL_LANGUAGES),
-        "google_api": list(ALL_SUPPORTED_LANGUAGE_CODES),
-        # ASR Engines
-        "sherpa_zipformer": ["vi"],
-        "sherpa_zipformer_en": ["en"],
-        "sherpa_sensevoice": ["zh", "en", "ja", "ko", "vi", "yue"],
-        "faster_whisper": list(FASTER_WHISPER_LANGUAGES),
-        "funasr_onnx": ["zh", "en", "ja", "ko", "yue"],
-    })
-
-    # 4.5. Bản đồ hỗ trợ đầy đủ của các Model Tổng hợp Giọng nói (TTS M6)
+    # 4. Bản đồ hỗ trợ đầy đủ của các Model Tổng hợp Giọng nói (TTS M6)
     TTS_MODEL_LANGUAGES: Dict[str, List[str]] = field(default_factory=lambda: {
         "auto": list(ALL_SUPPORTED_LANGUAGE_CODES),
         "elevenlabs": list(ELEVENLABS_SUPPORTED_LANGUAGES),
@@ -541,31 +519,31 @@ class LanguageVoiceConfig:
 
     def get_supported_asr_models_for_language(self, lang_code: str) -> Dict[str, str]:
         """Trả về {model_key: nhãn_hiển_thị} các mô hình ASR hỗ trợ ngôn ngữ nguồn này."""
-        code = lang_code.lower().split("-")[0].strip()
-        result = {}
-        for m_key, langs in self.ASR_MODEL_LANGUAGES.items():
-            if code in langs:
-                result[m_key] = self.ASR_MODEL_LABELS.get(m_key, m_key)
-        return result
+        code = normalize_lang_code(lang_code)
+        return {
+            m_key: self.ASR_MODEL_LABELS.get(m_key, m_key)
+            for m_key, langs in self.ASR_MODEL_LANGUAGES.items()
+            if code in langs
+        }
 
     def get_supported_mt_models_for_pair(self, src_lang: str, tgt_lang: str) -> Dict[str, str]:
         """Trả về {model_key: nhãn_hiển_thị} các mô hình dịch hỗ trợ cả ngôn ngữ nguồn và đích."""
-        src = src_lang.lower().split("-")[0].strip()
-        tgt = tgt_lang.lower().split("-")[0].strip()
-        result = {}
-        for m_key, langs in self.MT_MODEL_LANGUAGES.items():
-            if src in langs and tgt in langs:
-                result[m_key] = self.MT_MODEL_LABELS.get(m_key, m_key)
-        return result
+        src = normalize_lang_code(src_lang)
+        tgt = normalize_lang_code(tgt_lang)
+        return {
+            m_key: self.MT_MODEL_LABELS.get(m_key, m_key)
+            for m_key, langs in self.MT_MODEL_LANGUAGES.items()
+            if src in langs and tgt in langs
+        }
 
     def get_supported_tts_models_for_language(self, lang_code: str) -> Dict[str, str]:
         """Trả về {model_key: nhãn_hiển_thị} các mô hình TTS hỗ trợ ngôn ngữ đích này."""
-        code = lang_code.lower().split("-")[0].strip()
-        result = {}
-        for m_key, langs in self.TTS_MODEL_LANGUAGES.items():
-            if code in langs:
-                result[m_key] = self.TTS_MODEL_LABELS.get(m_key, m_key)
-        return result
+        code = normalize_lang_code(lang_code)
+        return {
+            m_key: self.TTS_MODEL_LABELS.get(m_key, m_key)
+            for m_key, langs in self.TTS_MODEL_LANGUAGES.items()
+            if code in langs
+        }
 
     def _build_dynamic_voices(self, code: str) -> List[Dict[str, str]]:
         """Tạo danh sách giọng đọc chuẩn cho các ngôn ngữ mở rộng ngoài 9 ngôn ngữ cốt lõi."""
@@ -596,15 +574,12 @@ class LanguageVoiceConfig:
 
     def get_voices_for_language(self, lang_code: str) -> List[Dict[str, str]]:
         """Lấy danh sách giọng đọc phù hợp cho ngôn ngữ đích được chọn."""
-        code = lang_code.lower().split("-")[0].strip()
-        if code in self.VOICE_MAP:
-            return self.VOICE_MAP[code]
-        return self._build_dynamic_voices(code)
+        code = normalize_lang_code(lang_code)
+        return self.VOICE_MAP.get(code) or self._build_dynamic_voices(code)
 
     def get_voices_for_language_and_engine(self, lang_code: str, engine_key: str = "auto") -> List[Dict[str, str]]:
         """Lấy danh sách giọng đọc theo ngôn ngữ và model/engine TTS được chọn."""
-        code = lang_code.lower().split("-")[0].strip()
-        all_voices = self.VOICE_MAP.get(code) or self._build_dynamic_voices(code)
+        all_voices = self.get_voices_for_language(lang_code)
         if not engine_key or engine_key == "auto":
             return all_voices
         if engine_key in ("piper", "sherpa"):
@@ -631,6 +606,7 @@ class AppConfig:
     tts_engine: str = "auto"          # "auto" | "piper" | "kokoro" | "edge_tts"
     tts_speed: float = 1.0            # 0.5 - 2.0
     volume: int = 80                  # 0 - 100%
+    input_mode: str = "mic"           # "mic" | "speaker"
     input_device: Optional[str] = None
     output_device: Optional[str] = None
     mock_mode: bool = False
@@ -643,6 +619,14 @@ class AppConfig:
     summary_interval_sec: int = 35      # Chu kỳ tóm tắt hội thoại (30 - 45 giây)
     gemini_model: str = "gemini-flash-lite-latest"
 
+    def _secret_bindings(self):
+        return (
+            ("deepl_api_key", self.mt, "deepl_key"),
+            ("elevenlabs_api_key", self, "elevenlabs_key"),
+            ("gemini_api_key", self, "gemini_api_key"),
+            ("hf_token", self.asr, "hf_token"),
+        )
+
     def save_user_settings(self):
         """Lưu các tùy chọn của người dùng vào settings.json và các khóa bí mật vào SecretManager."""
         try:
@@ -654,6 +638,7 @@ class AppConfig:
                 "tts_engine": self.tts_engine,
                 "tts_speed": self.tts_speed,
                 "volume": self.volume,
+                "input_mode": self.input_mode,
                 "input_device": self.input_device,
                 "output_device": self.output_device,
                 "theme": self.theme,
@@ -677,14 +662,10 @@ class AppConfig:
                 json.dump(data, f, indent=2, ensure_ascii=False)
 
             # Lưu các khóa bí mật vào OS Keyring qua SecretManager (chỉ ghi khi có giá trị, tránh vô tình xóa key)
-            if self.mt.deepl_key:
-                SecretManager.save_secret("deepl_api_key", self.mt.deepl_key)
-            if self.elevenlabs_key:
-                SecretManager.save_secret("elevenlabs_api_key", self.elevenlabs_key)
-            if self.gemini_api_key:
-                SecretManager.save_secret("gemini_api_key", self.gemini_api_key)
-            if self.asr.hf_token:
-                SecretManager.save_secret("hf_token", self.asr.hf_token)
+            for secret_key, obj, attr in self._secret_bindings():
+                val = getattr(obj, attr, "")
+                if val:
+                    SecretManager.save_secret(secret_key, val)
         except Exception as e:
             logger.warning(f"[AppConfig] Không thể lưu cấu hình người dùng: {e}")
 
@@ -701,6 +682,9 @@ class AppConfig:
                 self.tts_engine = data.get("tts_engine", self.tts_engine)
                 self.tts_speed = float(data.get("tts_speed", self.tts_speed))
                 self.volume = data.get("volume", self.volume)
+                if "input_mode" in data:
+                    raw_mode = str(data.get("input_mode") or "mic").strip().lower()
+                    self.input_mode = "speaker" if raw_mode == "speaker" else "mic"
                 self.input_device = data.get("input_device", self.input_device)
                 self.output_device = data.get("output_device", self.output_device)
                 self.theme = data.get("theme", self.theme)
@@ -741,17 +725,9 @@ class AppConfig:
                     self.mt.enable_cache = data["enable_cache"]
 
             # Nạp khóa bí mật an toàn từ SecretManager (OS Keyring)
-            sec_deepl = SecretManager.get_secret("deepl_api_key")
-            if sec_deepl:
-                self.mt.deepl_key = sec_deepl
-            sec_elevenlabs = SecretManager.get_secret("elevenlabs_api_key")
-            if sec_elevenlabs:
-                self.elevenlabs_key = sec_elevenlabs
-            sec_gemini = SecretManager.get_secret("gemini_api_key")
-            if sec_gemini:
-                self.gemini_api_key = sec_gemini
-            sec_hf = SecretManager.get_secret("hf_token")
-            if sec_hf:
-                self.asr.hf_token = sec_hf
+            for secret_key, obj, attr in self._secret_bindings():
+                val = SecretManager.get_secret(secret_key)
+                if val:
+                    setattr(obj, attr, val)
         except Exception as e:
             logger.warning(f"[AppConfig] Lỗi nạp cấu hình người dùng: {e}")

@@ -873,22 +873,32 @@ class LanguagePackRegistry:
         if not locs:
             self._pack_size_cache[pack_id] = 0.0
             return 0.0
-        total_bytes = 0
-        seen: Set[Path] = set()
-        for loc in locs:
-            resolved = loc.resolve()
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            if loc.is_file():
-                total_bytes += loc.stat().st_size
-            elif loc.is_dir():
-                for f in loc.rglob("*"):
-                    if f.is_file():
-                        total_bytes += f.stat().st_size
-        size_mb = round(total_bytes / (1024 * 1024), 1)
+        size_mb = round(self._sum_paths_bytes(locs) / (1024 * 1024), 1)
         self._pack_size_cache[pack_id] = size_mb
         return size_mb
+
+    @staticmethod
+    def _sum_paths_bytes(paths) -> int:
+        """Tính tổng kích thước (byte) của danh sách tệp/thư mục, tránh đếm trùng symlink/hard-path."""
+        total_bytes = 0
+        seen: Set[Path] = set()
+        for path in paths:
+            try:
+                if path.is_file():
+                    rf = path.resolve()
+                    if rf not in seen:
+                        seen.add(rf)
+                        total_bytes += path.stat().st_size
+                elif path.is_dir():
+                    for f in path.rglob("*"):
+                        if f.is_file():
+                            rf = f.resolve()
+                            if rf not in seen:
+                                seen.add(rf)
+                                total_bytes += f.stat().st_size
+            except OSError:
+                pass
+        return total_bytes
 
     def get_default_packs_for_language(self, lang_code: str) -> List[str]:
         """Trả về danh sách pack_id chuẩn mặc định cho ngôn ngữ (ưu tiên Argos cho MT)."""
@@ -930,32 +940,29 @@ class LanguagePackRegistry:
         """Trả về các gói model tùy chọn/nâng cao hỗ trợ ngôn ngữ này."""
         code = lang_code.lower().split("-")[0].strip()
         defaults = set(self.get_default_packs_for_language(code))
-        opts: List[str] = []
 
+        candidates: List[str] = []
         if code == "vi":
-            candidates = ["tts_piper_vi_25h", "asr_sensevoice", "asr_whisper_tiny", "asr_whisper_base", "mt_nllb_200", "mt_m2m100"]
+            candidates.extend(["tts_piper_vi_25h", "asr_sensevoice"])
         elif code == "en":
-            candidates = ["tts_kokoro_base", "asr_sensevoice", "asr_funasr", "asr_whisper_tiny", "asr_whisper_base", "mt_nllb_200", "mt_m2m100"]
-        else:
-            candidates = []
-            if code in ("zh", "ja", "ko", "yue"):
-                candidates.append("asr_funasr")
-            if code in FASTER_WHISPER_LANGUAGES:
-                candidates.extend(["asr_whisper_tiny", "asr_whisper_base"])
-            if code in NLLB_SUPPORTED_LANGUAGES:
-                candidates.append("mt_nllb_200")
-            if code in M2M100_SUPPORTED_LANGUAGES:
-                candidates.append("mt_m2m100")
-            if code in KOKORO_SUPPORTED_LANGUAGES:
-                candidates.append("tts_kokoro_base")
+            candidates.extend(["tts_kokoro_base", "asr_sensevoice", "asr_funasr"])
+        elif code in ("zh", "ja", "ko", "yue"):
+            candidates.append("asr_funasr")
 
+        if code in FASTER_WHISPER_LANGUAGES:
+            candidates.extend(["asr_whisper_tiny", "asr_whisper_base"])
+        if code in NLLB_SUPPORTED_LANGUAGES:
+            candidates.append("mt_nllb_200")
+        if code in M2M100_SUPPORTED_LANGUAGES:
+            candidates.append("mt_m2m100")
+        if code in KOKORO_SUPPORTED_LANGUAGES:
+            candidates.append("tts_kokoro_base")
         if code in HORIZON_88_LANGUAGES:
             candidates.append("punct_multi_truecase_base")
 
-        for pid in candidates:
-            if pid not in defaults and pid in MODEL_PACK_SPECS and pid not in opts:
-                opts.append(pid)
-        return opts
+        return list(dict.fromkeys(
+            pid for pid in candidates if pid not in defaults and pid in MODEL_PACK_SPECS
+        ))
 
     def get_language_profile(self, lang_code: str) -> dict:
         """Trả về hồ sơ chi tiết (model mặc định, tùy chọn, thư viện, module hỗ trợ và trạng thái cài)."""
@@ -1036,18 +1043,17 @@ class LanguagePackRegistry:
 
     def list_ordered_language_codes(self, include_extended: bool = True) -> List[str]:
         """Trả về thứ tự mã ngôn ngữ chuẩn (không tính profile nặng cho tới khi lọc xong)."""
-        ordered_codes: List[str] = list(CORE_LANGUAGE_ORDER)
-        if include_extended:
-            offline_ext = sorted(
-                set(ARGOS_SUPPORTED_LANGUAGES) | set(FASTER_WHISPER_LANGUAGES) | set(KOKORO_SUPPORTED_LANGUAGES)
-            )
-            for c in offline_ext:
-                if c not in ordered_codes and c in self.lang_config.SUPPORTED_LANGUAGES:
-                    ordered_codes.append(c)
-            for c in ALL_SUPPORTED_LANGUAGE_CODES:
-                if c not in ordered_codes and c in self.lang_config.SUPPORTED_LANGUAGES:
-                    ordered_codes.append(c)
-        return ordered_codes
+        if not include_extended:
+            return list(CORE_LANGUAGE_ORDER)
+        supported = self.lang_config.SUPPORTED_LANGUAGES
+        offline_ext = sorted(
+            set(ARGOS_SUPPORTED_LANGUAGES) | set(FASTER_WHISPER_LANGUAGES) | set(KOKORO_SUPPORTED_LANGUAGES)
+        )
+        return list(dict.fromkeys(
+            list(CORE_LANGUAGE_ORDER)
+            + [c for c in offline_ext if c in supported]
+            + [c for c in ALL_SUPPORTED_LANGUAGE_CODES if c in supported]
+        ))
 
     def can_safely_remove_pack(self, pack_id: str, excluding_lang: Optional[str] = None) -> Tuple[bool, List[str]]:
         """
@@ -1075,29 +1081,17 @@ class LanguagePackRegistry:
 
     def get_shared_packs(self) -> List[dict]:
         """Trả về thông tin tất cả các gói dùng chung / đa ngữ kèm trạng thái hiện tại."""
-        shared_ids = [
-            "vad_silero",
-            "punct_multi_truecase_small",
-            "punct_multi_truecase_base",
-            "asr_sensevoice",
-            "asr_whisper_tiny",
-            "asr_whisper_base",
-            "asr_funasr",
-            "tts_kokoro_base",
-            "mt_nllb_200",
-            "mt_m2m100",
-        ]
         items = []
-        for pid in shared_ids:
-            spec = MODEL_PACK_SPECS[pid]
+        for pid, spec in MODEL_PACK_SPECS.items():
+            if not spec.shared:
+                continue
             installed = self.is_pack_installed(pid)
-            missing_libs = self.get_missing_libraries([pid])
             items.append({
                 "pack_id": pid,
                 "spec": spec,
                 "installed": installed,
                 "disk_size_mb": self.get_pack_disk_size_mb(pid) if installed else 0.0,
-                "missing_libs": missing_libs,
+                "missing_libs": self.get_missing_libraries([pid]),
             })
         return items
 
@@ -1107,21 +1101,8 @@ class LanguagePackRegistry:
         if self._total_models_mb_cache is not None:
             return self._total_models_mb_cache
 
-        roots: List[Path] = []
-        for p in [get_user_models_root(), get_base_dir() / "assets" / "models"]:
-            if p.is_dir() and p not in roots:
-                roots.append(p)
-
-        total_bytes = 0
-        seen: Set[Path] = set()
-        for root in roots:
-            for f in root.rglob("*"):
-                if f.is_file():
-                    rf = f.resolve()
-                    if rf not in seen:
-                        seen.add(rf)
-                        total_bytes += f.stat().st_size
-        total_mb = round(total_bytes / (1024 * 1024), 1)
+        roots = [p for p in (get_user_models_root(), get_base_dir() / "assets" / "models") if p.is_dir()]
+        total_mb = round(self._sum_paths_bytes(roots) / (1024 * 1024), 1)
         self._total_models_mb_cache = total_mb
         self._persist_snapshot()
         return total_mb
@@ -1255,45 +1236,20 @@ class LanguagePackRegistry:
             missing_libs = [lk for lk in libs if not self.is_library_installed(lk)]
             installed_packs = [pid for pid in pack_ids if self.is_pack_installed(pid)]
 
-            disk_mb = 0.0
-            for pid in installed_packs:
-                disk_mb += self.get_pack_disk_size_mb(pid)
-            disk_mb = round(disk_mb, 1)
-
-            est_mb = round(sum(MODEL_PACK_SPECS[pid].size_mb for pid in pack_ids), 1)
-            if card_type == "argos":
-                est_mb = 150.0  # Mỗi cặp en<->lang ~150MB
+            disk_mb = round(sum(self.get_pack_disk_size_mb(pid) for pid in installed_packs), 1)
+            est_mb = 150.0 if card_type == "argos" else round(sum(MODEL_PACK_SPECS[pid].size_mb for pid in pack_ids), 1)
 
             cloud_service = meta.get("cloud_service", "")
-            cloud_configured: Optional[bool] = None
-            if not info.get("offline", True):
-                if cloud_service in ("google_free", "edge_tts"):
-                    cloud_configured = True
-                elif cloud_status and cloud_service in cloud_status:
-                    cloud_configured = bool(cloud_status[cloud_service])
-                else:
-                    cloud_configured = False
-                status_state = "cloud_ready" if cloud_configured else "cloud_no_key"
-            elif card_type == "runtime_lib":
-                mod_name = meta.get("check_module", "")
-                lib_ok = (len(missing_libs) == 0) and (
-                    not mod_name or importlib.util.find_spec(mod_name) is not None
-                )
-                status_state = "installed" if lib_ok else "missing_lib"
-            elif missing_libs and not installed_packs:
-                status_state = "missing_lib"
-            elif pack_ids:
-                if card_type in ("argos", "multi_pack", "shared_voice_runtime"):
-                    if len(installed_packs) == len(pack_ids) and not missing_libs:
-                        status_state = "installed"
-                    elif installed_packs:
-                        status_state = "partial"
-                    else:
-                        status_state = "not_installed"
-                else:
-                    status_state = "installed" if (installed_packs and not missing_libs) else ("partial" if installed_packs else "not_installed")
-            else:
-                status_state = "installed" if not missing_libs else "missing_lib"
+            cloud_configured, status_state = self._resolve_card_status(
+                info=info,
+                meta=meta,
+                card_type=card_type,
+                cloud_service=cloud_service,
+                cloud_status=cloud_status,
+                pack_ids=pack_ids,
+                installed_packs=installed_packs,
+                missing_libs=missing_libs,
+            )
 
             cards.append({
                 "module_key": module_key,
@@ -1317,6 +1273,44 @@ class LanguagePackRegistry:
         return cards
 
     @staticmethod
+    def _resolve_card_status(
+        info: dict,
+        meta: dict,
+        card_type: str,
+        cloud_service: str,
+        cloud_status: Optional[Dict[str, bool]],
+        pack_ids: List[str],
+        installed_packs: List[str],
+        missing_libs: List[str],
+    ) -> Tuple[Optional[bool], str]:
+        if not info.get("offline", True):
+            if cloud_service in ("google_free", "edge_tts"):
+                configured = True
+            else:
+                configured = bool(cloud_status.get(cloud_service, False)) if cloud_status else False
+            return configured, ("cloud_ready" if configured else "cloud_no_key")
+
+        if card_type == "runtime_lib":
+            mod_name = meta.get("check_module", "")
+            lib_ok = not missing_libs and (not mod_name or importlib.util.find_spec(mod_name) is not None)
+            return None, ("installed" if lib_ok else "missing_lib")
+
+        if missing_libs and not installed_packs:
+            return None, "missing_lib"
+
+        if not pack_ids:
+            return None, ("installed" if not missing_libs else "missing_lib")
+
+        if card_type in ("argos", "multi_pack", "shared_voice_runtime"):
+            if len(installed_packs) == len(pack_ids) and not missing_libs:
+                return None, "installed"
+            return None, ("partial" if installed_packs else "not_installed")
+
+        if installed_packs and not missing_libs:
+            return None, "installed"
+        return None, ("partial" if installed_packs else "not_installed")
+
+    @staticmethod
     def get_library_disk_size_mb(lib_key: str) -> float:
         """Tính dung lượng thực tế trên đĩa (MB) của thư viện Python đã cài đặt."""
         if lib_key in LanguagePackRegistry._lib_size_cache:
@@ -1324,32 +1318,19 @@ class LanguagePackRegistry:
         lspec = LIBRARY_SPECS.get(lib_key)
         if not lspec:
             return 0.0
-        total_bytes = 0
-        seen: Set[Path] = set()
+        candidate_paths: List[Path] = []
         for mod in lspec.import_names:
             try:
                 spec = importlib.util.find_spec(mod)
                 if spec is None:
                     continue
                 if spec.submodule_search_locations:
-                    for loc in spec.submodule_search_locations:
-                        p = Path(loc)
-                        if p.is_dir():
-                            for f in p.rglob("*"):
-                                if f.is_file():
-                                    rf = f.resolve()
-                                    if rf not in seen:
-                                        seen.add(rf)
-                                        total_bytes += f.stat().st_size
+                    candidate_paths.extend(Path(loc) for loc in spec.submodule_search_locations)
                 elif spec.origin and spec.origin.endswith(".py"):
-                    p = Path(spec.origin)
-                    if p.is_file():
-                        rf = p.resolve()
-                        if rf not in seen:
-                            seen.add(rf)
-                            total_bytes += p.stat().st_size
+                    candidate_paths.append(Path(spec.origin))
             except Exception:
                 pass
+        total_bytes = LanguagePackRegistry._sum_paths_bytes(candidate_paths)
         size_mb = round(total_bytes / (1024 * 1024), 1) if total_bytes > 0 else lspec.approx_size_mb
         LanguagePackRegistry._lib_size_cache[lib_key] = size_mb
         return size_mb

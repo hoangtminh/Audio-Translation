@@ -40,18 +40,6 @@ def get_user_models_root() -> Path:
     """
     app_name = "AIAudioTranslator"
     if sys.platform == "win32":
-        env_key = os.getenv("LOCALAPPDATA") or os.getenv("APPDATA") or str(Path.home())
-    elif sys.platform == "darwin":
-        env_key = str(Path.home())
-    else:
-        env_key = f"{os.getenv('XDG_DATA_HOME', '')}|{Path.home()}"
-
-    cache_key = (sys.platform, env_key)
-    cached = _USER_MODELS_ROOT_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
-    if sys.platform == "win32":
         base = Path(os.getenv("LOCALAPPDATA") or os.getenv("APPDATA") or (Path.home() / "AppData" / "Local"))
         root = base / app_name / "models"
     elif sys.platform == "darwin":
@@ -60,6 +48,11 @@ def get_user_models_root() -> Path:
         xdg_data = os.getenv("XDG_DATA_HOME")
         base = Path(xdg_data) if xdg_data else (Path.home() / ".local" / "share")
         root = base / app_name / "models"
+
+    cache_key = (sys.platform, str(root))
+    cached = _USER_MODELS_ROOT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     try:
         root.mkdir(parents=True, exist_ok=True)
@@ -107,15 +100,10 @@ def get_candidate_model_dirs(category: str, subpath: str = "") -> List[Path]:
     [user_writable_dir, bundled_assets_dir] (loại bỏ trùng lặp).
     """
     rel = Path(category) / subpath if subpath else Path(category)
-    candidates: List[Path] = [
+    return list(dict.fromkeys([
         get_user_models_root() / rel,
         get_base_dir() / "assets" / "models" / rel,
-    ]
-    unique: List[Path] = []
-    for p in candidates:
-        if p not in unique:
-            unique.append(p)
-    return unique
+    ]))
 
 
 def get_asset_path(relative_path: str) -> str:
@@ -187,6 +175,32 @@ def get_asr_model_dir(model_size: str = "base") -> str:
     return str(candidates[1])
 
 
+def _resolve_qt_config_dir(app_name: str) -> Optional[Path]:
+    """Lấy AppConfigLocation từ PySide6 hoặc PyQt6 nếu khả dụng."""
+    global _QT_BINDING_CACHE
+    for binding in ("pyside6", "pyqt6"):
+        if _QT_BINDING_CACHE not in (None, binding):
+            continue
+        try:
+            if binding == "pyside6":
+                from PySide6.QtCore import QStandardPaths, QCoreApplication
+                location_enum = QStandardPaths.AppConfigLocation
+            else:
+                from PyQt6.QtCore import QStandardPaths, QCoreApplication
+                location_enum = QStandardPaths.StandardLocation.AppConfigLocation
+            _QT_BINDING_CACHE = binding
+            if not QCoreApplication.applicationName():
+                QCoreApplication.setApplicationName(app_name)
+            loc = QStandardPaths.writableLocation(location_enum)
+            if loc:
+                p = Path(loc)
+                return p if p.name == app_name else p / app_name
+        except Exception:
+            continue
+    _QT_BINDING_CACHE = "none"
+    return None
+
+
 def get_user_config_dir() -> Path:
     """
     Thư mục cấu hình người dùng chuẩn theo hệ điều hành thông qua QStandardPaths:
@@ -194,46 +208,17 @@ def get_user_config_dir() -> Path:
     - Windows: C:/Users/<User>/AppData/Roaming/AIAudioTranslator/
     - macOS: ~/Library/Application Support/AIAudioTranslator/
     """
-    global _QT_BINDING_CACHE
     app_name = "AIAudioTranslator"
     cache_key = (sys.platform, str(Path.home()), os.getenv("XDG_CONFIG_HOME", ""))
     cached = _USER_CONFIG_DIR_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
-    if _QT_BINDING_CACHE in (None, "pyside6"):
-        try:
-            from PySide6.QtCore import QStandardPaths, QCoreApplication
-            _QT_BINDING_CACHE = "pyside6"
-            if not QCoreApplication.applicationName():
-                QCoreApplication.setApplicationName(app_name)
-            loc = QStandardPaths.writableLocation(QStandardPaths.AppConfigLocation)
-            if loc:
-                p = Path(loc)
-                if p.name != app_name:
-                    p = p / app_name
-                p.mkdir(parents=True, exist_ok=True)
-                _USER_CONFIG_DIR_CACHE[cache_key] = p
-                return p
-        except Exception:
-            _QT_BINDING_CACHE = "pyqt6"
-
-    if _QT_BINDING_CACHE in (None, "pyqt6"):
-        try:
-            from PyQt6.QtCore import QStandardPaths, QCoreApplication
-            _QT_BINDING_CACHE = "pyqt6"
-            if not QCoreApplication.applicationName():
-                QCoreApplication.setApplicationName(app_name)
-            loc = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation)
-            if loc:
-                p = Path(loc)
-                if p.name != app_name:
-                    p = p / app_name
-                p.mkdir(parents=True, exist_ok=True)
-                _USER_CONFIG_DIR_CACHE[cache_key] = p
-                return p
-        except Exception:
-            _QT_BINDING_CACHE = "none"
+    qt_dir = _resolve_qt_config_dir(app_name)
+    if qt_dir is not None:
+        qt_dir.mkdir(parents=True, exist_ok=True)
+        _USER_CONFIG_DIR_CACHE[cache_key] = qt_dir
+        return qt_dir
 
     # Fallback cho môi trường không có GUI hoặc platform đặc thù
     if sys.platform == "win32":
@@ -243,7 +228,9 @@ def get_user_config_dir() -> Path:
     elif sys.platform == "darwin":
         p = Path.home() / "Library" / "Application Support" / app_name
     else:
-        p = Path.home() / ".config" / app_name
+        xdg_cfg = os.getenv("XDG_CONFIG_HOME")
+        base = Path(xdg_cfg) if xdg_cfg else (Path.home() / ".config")
+        p = base / app_name
 
     try:
         p.mkdir(parents=True, exist_ok=True)
@@ -299,42 +286,21 @@ def get_user_cache_dir() -> Path:
 
 
 def get_translation_model_dir() -> Path:
-    """
-    Thư mục lưu trữ mô hình dịch thuật ngoại tuyến Argos (.argosmodel / packages).
-    - Khi chạy dev: ưu tiên assets/models/translation/argos nếu ghi được.
-    - Khi đóng gói frozen hoặc read-only: dùng get_user_models_root()/translation/argos.
-    """
-    if not is_frozen_app():
-        asset_argos_dir = get_base_dir() / "assets" / "models" / "translation" / "argos"
-        if asset_argos_dir.is_dir() and _is_dir_writable(asset_argos_dir):
-            return asset_argos_dir
-
+    """Thư mục lưu trữ mô hình dịch thuật ngoại tuyến Argos (.argosmodel / packages)."""
     return get_writable_model_dir("translation", "argos")
 
 
 def get_translation_search_dirs() -> List[Path]:
     """Danh sách thư mục tìm kiếm gói dịch Argos (user writable + bundled)."""
-    candidates = [
+    return list(dict.fromkeys([
         get_user_models_root() / "translation" / "argos",
         get_base_dir() / "assets" / "models" / "translation" / "argos",
         Path.home() / ".local" / "share" / "ai-audio-translator" / "models" / "translation",
-    ]
-    unique: List[Path] = []
-    for p in candidates:
-        if p not in unique:
-            unique.append(p)
-    return unique
+    ]))
 
 
 def get_mt_models_dir() -> Path:
-    """
-    Thư mục lưu trữ các model dịch cục bộ CTranslate2 (MarianMT / OPUS-MT, NLLB-200).
-    """
-    if not is_frozen_app():
-        bundled = get_base_dir() / "assets" / "models" / "mt"
-        if bundled.is_dir() and _is_dir_writable(bundled):
-            return bundled
-
+    """Thư mục lưu trữ các model dịch cục bộ CTranslate2 (MarianMT / OPUS-MT, NLLB-200)."""
     return get_writable_model_dir("mt")
 
 
@@ -392,46 +358,20 @@ def get_tts_catalog_path() -> Path:
 
 def get_tts_models_dirs() -> List[Path]:
     """Danh sách các thư mục tìm kiếm mô hình TTS (user writable + bundled + legacy cache)."""
-    candidates = [
+    return list(dict.fromkeys([
         get_user_models_root() / "tts",
         Path.home() / ".cache" / "ai_audio_translator" / "models" / "tts",
         get_base_dir() / "assets" / "models" / "tts",
-    ]
-    unique: List[Path] = []
-    for p in candidates:
-        if p not in unique:
-            unique.append(p)
-    return unique
+    ]))
 
 
 def get_tts_models_dir() -> Path:
-    """
-    Thư mục lưu trữ ghi được cho mô hình giọng đọc TTS (.onnx, .bin).
-    - Khi dev: ưu tiên assets/models/tts nếu ghi được.
-    - Khi frozen hoặc read-only: dùng get_user_models_root()/tts.
-    """
-    if not is_frozen_app():
-        bundle_dir = get_base_dir() / "assets" / "models" / "tts"
-        if _is_dir_writable(bundle_dir):
-            try:
-                bundle_dir.mkdir(parents=True, exist_ok=True)
-                return bundle_dir
-            except OSError:
-                pass
-
+    """Thư mục lưu trữ ghi được cho mô hình giọng đọc TTS (.onnx, .bin)."""
     return get_writable_model_dir("tts")
 
 
 def get_punctuation_models_dir() -> Path:
     """Thư mục ghi được cho mô hình khôi phục dấu câu & viết hoa/thường đa ngữ."""
-    if not is_frozen_app():
-        bundle_dir = get_base_dir() / "assets" / "models" / "punctuation"
-        if _is_dir_writable(bundle_dir):
-            try:
-                bundle_dir.mkdir(parents=True, exist_ok=True)
-                return bundle_dir
-            except OSError:
-                pass
     return get_writable_model_dir("punctuation")
 
 
