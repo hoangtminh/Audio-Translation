@@ -24,7 +24,6 @@ class BergamotMTEngine(BaseMTEngine):
         self._vector_string_cls = None
         self._installed_codes = set()
         self._init_attempted = False
-        self._has_bergamot = None
 
     def _ensure_initialized(self) -> bool:
         if self.service is not None:
@@ -38,7 +37,6 @@ class BergamotMTEngine(BaseMTEngine):
                 return False
             self._init_attempted = True
             if importlib.util.find_spec("bergamot") is None:
-                self._has_bergamot = False
                 return False
             try:
                 from bergamot import REPOSITORY, ResponseOptions, Service, VectorString
@@ -46,13 +44,11 @@ class BergamotMTEngine(BaseMTEngine):
                 self._response_options_cls = ResponseOptions
                 self._vector_string_cls = VectorString
                 self.service = Service()
-                self._has_bergamot = True
                 self._refresh_installed()
                 return True
             except Exception as e:
                 logger.warning(f"[Bergamot] Không thể khởi tạo Service: {e}")
                 self.service = None
-                self._has_bergamot = False
                 return False
 
     def _refresh_installed(self):
@@ -64,13 +60,9 @@ class BergamotMTEngine(BaseMTEngine):
             self._installed_codes = set()
 
     def is_available(self, src_lang: str, tgt_lang: str) -> bool:
-        if importlib.util.find_spec("bergamot") is None:
-            return False
         if not self._ensure_initialized() or self.service is None:
             return False
-        s = src_lang.lower().split("-")[0]
-        t = tgt_lang.lower().split("-")[0]
-        code = f"{s}{t}"
+        code = f"{self.normalize_lang(src_lang)}{self.normalize_lang(tgt_lang)}"
         if code not in self._installed_codes:
             self._refresh_installed()
         return code in self._installed_codes
@@ -82,9 +74,7 @@ class BergamotMTEngine(BaseMTEngine):
         if not self.is_available(src_lang, tgt_lang):
             raise RuntimeError(f"Bergamot chưa cài gói {src_lang}->{tgt_lang}")
 
-        s = src_lang.lower().split("-")[0]
-        t = tgt_lang.lower().split("-")[0]
-        code = f"{s}{t}"
+        code = f"{self.normalize_lang(src_lang)}{self.normalize_lang(tgt_lang)}"
 
         with self._lock:
             model_cfg = self._repository.modelConfig(code)

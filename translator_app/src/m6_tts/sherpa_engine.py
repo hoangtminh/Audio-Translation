@@ -8,10 +8,10 @@ import json
 import logging
 import threading
 from pathlib import Path
-from typing import Generator, Dict, Any, Tuple
+from typing import Dict, Any, Tuple
 import numpy as np
 
-from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig
+from .base import BaseTTSEngine, TTSConfig, build_search_dirs
 
 logger = logging.getLogger("SherpaTTS")
 
@@ -36,11 +36,7 @@ class SherpaTTSEngine(BaseTTSEngine):
 
     def __init__(self, models_dir: str, extra_dirs: list | None = None):
         self.models_dir = str(models_dir)
-        self.search_dirs = [self.models_dir]
-        for d in (extra_dirs or []):
-            sd = str(d)
-            if sd not in self.search_dirs:
-                self.search_dirs.append(sd)
+        self.search_dirs = build_search_dirs(self.models_dir, extra_dirs)
         self._loaded_tts: Dict[str, Any] = {}
         self._piper_voices: Dict[str, Any] = {}
 
@@ -150,7 +146,7 @@ class SherpaTTSEngine(BaseTTSEngine):
             return self._loaded_tts[base_id], self._piper_voices[base_id]
 
         onnx_path, json_path, tokens_path = self._get_model_paths(voice_id)
-        if not self.is_voice_available(voice_id):
+        if not (os.path.isfile(onnx_path) and os.path.isfile(json_path)):
             raise FileNotFoundError(f"Không tìm thấy model cho giọng: {voice_id} tại {self.models_dir}")
 
         shared_key = (onnx_path, json_path)
@@ -204,25 +200,4 @@ class SherpaTTSEngine(BaseTTSEngine):
         if config.volume != 1.0:
             samples = samples * max(0.0, min(config.volume, 1.0))
         return samples, audio.sample_rate
-
-    def synthesize_stream(
-        self, text: str, config: TTSConfig
-    ) -> Generator[TTSAudioChunk, None, None]:
-        data, sr = self.synthesize(text, config)
-        if len(data) == 0:
-            return
-
-        chunk_size = int(sr * 0.1)  # Khung 100ms
-        for i in range(0, len(data), chunk_size):
-            yield TTSAudioChunk(
-                pcm_data=data[i:i + chunk_size],
-                sample_rate=sr,
-                is_last=False
-            )
-
-        yield TTSAudioChunk(
-            pcm_data=np.array([], dtype=np.float32),
-            sample_rate=sr,
-            is_last=True
-        )
 

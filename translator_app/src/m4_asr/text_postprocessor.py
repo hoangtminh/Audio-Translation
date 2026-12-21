@@ -41,6 +41,7 @@ _SCRIPT_MARK_MAP = [
     (re.compile(r"[\u1200-\u137f]"), {".": "።", ",": "፣"}),          # Ethiopic
 ]
 _MARKS_RE = re.compile(r"[.,;:!?。，、；：！？؟،¿¡…।॥۔።፣፧]")
+_WS_RE = re.compile(r"\s+")
 _TERMINAL_MARKS = set(".?!。？！؟।;።፧")
 
 _DEFAULT_ID2LABEL: Dict[int, str] = {
@@ -179,18 +180,13 @@ class ASRTextPostProcessor:
                 return cand
         return None
 
-    @staticmethod
-    def _has_valid_model_files(model_dir: Path) -> bool:
-        if not model_dir.is_dir():
-            return False
-        tok_ok = (model_dir / "tokenizer.json").is_file()
-        onnx_ok = (
-            (model_dir / "onnx" / "model_quantized.onnx").is_file()
-            or (model_dir / "onnx" / "model.onnx").is_file()
-            or (model_dir / "model_quantized.onnx").is_file()
-            or (model_dir / "model.onnx").is_file()
+    @classmethod
+    def _has_valid_model_files(cls, model_dir: Path) -> bool:
+        return (
+            model_dir.is_dir()
+            and (model_dir / "tokenizer.json").is_file()
+            and cls._resolve_onnx_path(model_dir) is not None
         )
-        return tok_ok and onnx_ok
 
     @staticmethod
     def _resolve_onnx_path(model_dir: Path) -> Optional[Path]:
@@ -235,6 +231,53 @@ class ASRTextPostProcessor:
             else:
                 _SESSION_CACHE.clear()
 
+    def _apply_session_bundle(self, bundle, model_dir: Path) -> None:
+        tok, session, input_names, cls_id, sep_id, id2label = bundle
+        self._tokenizer = tok
+        self._session = session
+        self._input_names = list(input_names)
+        self._cls_id = cls_id
+        self._sep_id = sep_id
+        self._id2label = dict(id2label)
+        self._active_model_dir = model_dir
+
+    @staticmethod
+    def _load_model_metadata(model_dir: Path, tok) -> Tuple[int, int, Dict[int, str]]:
+        """Đọc special token IDs và id2label từ tokenizer_config.json / config.json."""
+        cls_token_name, sep_token_name = "<bos>", "<eos>"
+        tok_cfg_path = model_dir / "tokenizer_config.json"
+        if tok_cfg_path.is_file():
+            try:
+                tcfg = json.loads(tok_cfg_path.read_text(encoding="utf-8"))
+                cls_token_name = tcfg.get("cls_token") if isinstance(tcfg.get("cls_token"), str) else (
+                    tcfg.get("bos_token") if isinstance(tcfg.get("bos_token"), str) else cls_token_name
+                )
+                sep_token_name = tcfg.get("sep_token") if isinstance(tcfg.get("sep_token"), str) else (
+                    tcfg.get("eos_token") if isinstance(tcfg.get("eos_token"), str) else sep_token_name
+                )
+            except Exception:
+                pass
+
+        cls_id = tok.token_to_id(cls_token_name)
+        sep_id = tok.token_to_id(sep_token_name)
+        id2label = dict(_DEFAULT_ID2LABEL)
+
+        cfg_path = model_dir / "config.json"
+        if cfg_path.is_file():
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                raw_map = cfg.get("id2label")
+                if isinstance(raw_map, dict) and raw_map:
+                    id2label = {int(k): str(v) for k, v in raw_map.items()}
+                if cls_id is None:
+                    cls_id = cfg.get("cls_token_id") if isinstance(cfg.get("cls_token_id"), int) else cfg.get("bos_token_id")
+                if sep_id is None:
+                    sep_id = cfg.get("sep_token_id") if isinstance(cfg.get("sep_token_id"), int) else cfg.get("eos_token_id")
+            except Exception:
+                pass
+
+        return (int(cls_id) if isinstance(cls_id, int) else 2), (int(sep_id) if isinstance(sep_id, int) else 1), id2label
+
     def _ensure_loaded_locked(self) -> bool:
         if self._session is not None and self._tokenizer is not None:
             return True
@@ -251,14 +294,7 @@ class ASRTextPostProcessor:
         with _SESSION_CACHE_LOCK:
             cached = _SESSION_CACHE.get(cache_key)
         if cached is not None:
-            tok, session, input_names, cls_id, sep_id, id2label = cached
-            self._tokenizer = tok
-            self._session = session
-            self._input_names = list(input_names)
-            self._cls_id = cls_id
-            self._sep_id = sep_id
-            self._id2label = dict(id2label)
-            self._active_model_dir = model_dir
+            self._apply_session_bundle(cached, model_dir)
             return True
 
         onnx_path = self._resolve_onnx_path(model_dir)
@@ -271,46 +307,7 @@ class ASRTextPostProcessor:
             from tokenizers import Tokenizer
 
             tok = Tokenizer.from_file(str(tok_path))
-
-            # Đọc cấu hình special tokens & id2label từ config.json / tokenizer_config.json
-            cls_token_name = "<bos>"
-            sep_token_name = "<eos>"
-            tok_cfg_path = model_dir / "tokenizer_config.json"
-            if tok_cfg_path.is_file():
-                try:
-                    tcfg = json.loads(tok_cfg_path.read_text(encoding="utf-8"))
-                    if isinstance(tcfg.get("cls_token"), str):
-                        cls_token_name = tcfg["cls_token"]
-                    elif isinstance(tcfg.get("bos_token"), str):
-                        cls_token_name = tcfg["bos_token"]
-                    if isinstance(tcfg.get("sep_token"), str):
-                        sep_token_name = tcfg["sep_token"]
-                    elif isinstance(tcfg.get("eos_token"), str):
-                        sep_token_name = tcfg["eos_token"]
-                except Exception:
-                    pass
-
-            cls_id = tok.token_to_id(cls_token_name)
-            sep_id = tok.token_to_id(sep_token_name)
-
-            cfg_path = model_dir / "config.json"
-            id2label = dict(_DEFAULT_ID2LABEL)
-            if cfg_path.is_file():
-                try:
-                    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-                    raw_map = cfg.get("id2label")
-                    if isinstance(raw_map, dict) and raw_map:
-                        id2label = {int(k): str(v) for k, v in raw_map.items()}
-                    if cls_id is None and isinstance(cfg.get("cls_token_id"), int):
-                        cls_id = cfg["cls_token_id"]
-                    if cls_id is None and isinstance(cfg.get("bos_token_id"), int):
-                        cls_id = cfg["bos_token_id"]
-                    if sep_id is None and isinstance(cfg.get("sep_token_id"), int):
-                        sep_id = cfg["sep_token_id"]
-                    if sep_id is None and isinstance(cfg.get("eos_token_id"), int):
-                        sep_id = cfg["eos_token_id"]
-                except Exception:
-                    pass
+            resolved_cls, resolved_sep, id2label = self._load_model_metadata(model_dir, tok)
 
             sess_opts = ort.SessionOptions()
             sess_opts.intra_op_num_threads = self.num_threads
@@ -324,19 +321,10 @@ class ASRTextPostProcessor:
             )
 
             input_names = [inp.name for inp in session.get_inputs()]
-            resolved_cls = int(cls_id) if cls_id is not None else 2
-            resolved_sep = int(sep_id) if sep_id is not None else 1
-
+            bundle = (tok, session, input_names, resolved_cls, resolved_sep, id2label)
             with _SESSION_CACHE_LOCK:
-                _SESSION_CACHE[cache_key] = (tok, session, input_names, resolved_cls, resolved_sep, id2label)
-
-            self._tokenizer = tok
-            self._session = session
-            self._input_names = list(input_names)
-            self._cls_id = resolved_cls
-            self._sep_id = resolved_sep
-            self._id2label = dict(id2label)
-            self._active_model_dir = model_dir
+                _SESSION_CACHE[cache_key] = bundle
+            self._apply_session_bundle(bundle, model_dir)
 
             logger.info(f"[ASRPostProcessor] Nạp thành công ONNX Truecaser+Punctuator từ {model_dir} ({onnx_path.name})")
             return True
@@ -353,7 +341,7 @@ class ASRTextPostProcessor:
         - Trả về False nếu văn bản đã có dấu kết thúc câu và đã có chữ hoa/thường hợp lệ (vd SenseVoice ITN).
         - Trả về True nếu thiếu dấu kết thúc câu, hoặc IN HOA toàn bộ (Zipformer), hoặc viết thường toàn bộ.
         """
-        clean = re.sub(r"\s+", " ", text).strip()
+        clean = _WS_RE.sub(" ", text).strip()
         if not clean:
             return False
 
@@ -420,7 +408,7 @@ class ASRTextPostProcessor:
         Khôi phục dấu câu và viết hoa/thường cho văn bản đầu ra của ASR.
         Hỗ trợ đồng nhất 88 ngôn ngữ qua Horizon-Labs multilingual-punctuation-truecase ONNX.
         """
-        raw = re.sub(r"\s+", " ", (text or "")).strip()
+        raw = _WS_RE.sub(" ", (text or "")).strip()
         if not raw:
             return ""
 
@@ -438,7 +426,7 @@ class ASRTextPostProcessor:
             if not self._ensure_loaded_locked():
                 return raw
 
-            orig_no_marks = re.sub(r"\s+", " ", _strip_marks_preserving_numbers(raw)).strip()
+            orig_no_marks = _WS_RE.sub(" ", _strip_marks_preserving_numbers(raw)).strip()
             if not orig_no_marks:
                 return raw
 
@@ -476,5 +464,5 @@ class ASRTextPostProcessor:
                 prev = e
 
             final_text = "".join(res) + src_for_words[prev:]
-            return re.sub(r"\s+", " ", final_text).strip()
+            return _WS_RE.sub(" ", final_text).strip()
 

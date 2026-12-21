@@ -53,7 +53,6 @@ class TranslationCache:
                         last_used REAL
                     )
                 """)
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_hash ON translation_records(hash_key)")
         except Exception as e:
             logger.warning(f"[Cache] Lỗi khởi tạo SQLite cache: {e}")
 
@@ -80,16 +79,12 @@ class TranslationCache:
             with sqlite3.connect(self.db_path, timeout=2.0) as conn:
                 cur = conn.cursor()
                 cur.execute(
-                    "SELECT target_text, hit_count FROM translation_records WHERE hash_key = ?",
+                    "SELECT target_text FROM translation_records WHERE hash_key = ?",
                     (key,)
                 )
                 row = cur.fetchone()
                 if row:
-                    target_text, count = row
-                    conn.execute(
-                        "UPDATE translation_records SET hit_count = ?, last_used = ? WHERE hash_key = ?",
-                        (count + 1, time.time(), key)
-                    )
+                    target_text = row[0]
                     # Nạp lại vào RAM Cache
                     self._put_memory(key, target_text)
                     return target_text, "cache_db"

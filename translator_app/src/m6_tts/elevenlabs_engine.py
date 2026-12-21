@@ -71,17 +71,14 @@ class ElevenLabsTTSEngine(BaseTTSEngine):
         if self._explicit_key:
             return self._explicit_key
 
-        for getter in (self._import_secret_manager,):
-            try:
-                sm = getter()
-                if sm is not None:
-                    for key_name in ("elevenlabs_api_key", "elevenlabs_key"):
-                        sec = sm.get_secret(key_name)
-                        if sec:
-                            return sec
-            except Exception:
-                pass
-
+        try:
+            sm = self._import_secret_manager()
+            for key_name in ("elevenlabs_api_key", "elevenlabs_key"):
+                sec = sm.get_secret(key_name)
+                if sec:
+                    return sec
+        except Exception:
+            pass
         return ""
 
     @staticmethod
@@ -110,6 +107,32 @@ class ElevenLabsTTSEngine(BaseTTSEngine):
         # Mapping theo giới tính / ngôn ngữ
         return self.DEFAULT_VOICE_ID
 
+    @staticmethod
+    def _decode_pcm16(raw_bytes: bytes) -> np.ndarray:
+        return np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+
+    def _post_tts(self, text_clean: str, config: TTSConfig, stream: bool = False):
+        api_key = self._get_api_key()
+        if not api_key:
+            raise ValueError("Chưa thiết lập ElevenLabs API Key.")
+
+        voice_id = self._resolve_voice_id(config)
+        suffix = "/stream" if stream else ""
+        url = f"{self.BASE_URL}/{voice_id}{suffix}?output_format=pcm_24000"
+        headers = {"xi-api-key": api_key, "Content-Type": "application/json"}
+        payload = {
+            "text": text_clean,
+            "model_id": "eleven_flash_v2_5",
+            "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+        }
+        resp = self._session.post(url, headers=headers, json=payload, stream=stream, timeout=20)
+        if resp.status_code != 200:
+            kind = "Stream API" if stream else "API"
+            err_msg = f"Lỗi ElevenLabs {kind} ({resp.status_code}): {resp.text}"
+            logger.error(f"[ElevenLabsTTS] {err_msg}")
+            raise RuntimeError(err_msg)
+        return resp
+
     def synthesize(self, text: str, config: TTSConfig) -> Tuple[np.ndarray, int]:
         """
         Tổng hợp giọng nói từ văn bản bằng ElevenLabs Multilingual v2 API.
@@ -119,41 +142,10 @@ class ElevenLabsTTSEngine(BaseTTSEngine):
         if not text_clean:
             return np.array([], dtype=np.float32), 24000
 
-        api_key = self._get_api_key()
-        if not api_key:
-            raise ValueError("Chưa thiết lập ElevenLabs API Key.")
-
-        voice_id = self._resolve_voice_id(config)
-        url = f"{self.BASE_URL}/{voice_id}?output_format=pcm_24000"
-
-        headers = {
-            "xi-api-key": api_key,
-            "Content-Type": "application/json"
-        }
-
-        # Model ElevenLabs Flash v2.5 tự động nhận diện đa ngôn ngữ (Việt, Anh, Nhật, Hàn, Trung...) và hỗ trợ gói Free
-        payload = {
-            "text": text_clean,
-            "model_id": "eleven_flash_v2_5",
-            "voice_settings": {
-                "stability": 0.5,
-                "similarity_boost": 0.75
-            }
-        }
-
-        resp = self._session.post(url, headers=headers, json=payload, timeout=20)
-        if resp.status_code != 200:
-            err_msg = f"Lỗi ElevenLabs API ({resp.status_code}): {resp.text}"
-            logger.error(f"[ElevenLabsTTS] {err_msg}")
-            raise RuntimeError(err_msg)
-
-        raw_bytes = resp.content
-        if not raw_bytes:
+        resp = self._post_tts(text_clean, config, stream=False)
+        if not resp.content:
             return np.array([], dtype=np.float32), 24000
-
-        # Giải mã raw 16-bit PCM little-endian thành mảng float32 [-1.0, 1.0]
-        pcm_arr = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-        return pcm_arr, 24000
+        return self._decode_pcm16(resp.content), 24000
 
     def synthesize_stream(
         self, text: str, config: TTSConfig
@@ -165,32 +157,7 @@ class ElevenLabsTTSEngine(BaseTTSEngine):
         if not text_clean:
             return
 
-        api_key = self._get_api_key()
-        if not api_key:
-            raise ValueError("Chưa thiết lập ElevenLabs API Key.")
-
-        voice_id = self._resolve_voice_id(config)
-        url = f"{self.BASE_URL}/{voice_id}/stream?output_format=pcm_24000"
-
-        headers = {
-            "xi-api-key": api_key,
-            "Content-Type": "application/json"
-        }
-
-        payload = {
-            "text": text_clean,
-            "model_id": "eleven_flash_v2_5",
-            "voice_settings": {
-                "stability": 0.5,
-                "similarity_boost": 0.75
-            }
-        }
-
-        resp = self._session.post(url, headers=headers, json=payload, stream=True, timeout=20)
-        if resp.status_code != 200:
-            err_msg = f"Lỗi ElevenLabs Stream API ({resp.status_code}): {resp.text}"
-            logger.error(f"[ElevenLabsTTS] {err_msg}")
-            raise RuntimeError(err_msg)
+        resp = self._post_tts(text_clean, config, stream=True)
 
         # Đọc theo từng chunk PCM (4800 bytes = 2400 mẫu = 100ms âm thanh ở 24kHz)
         buf = b""
@@ -199,22 +166,15 @@ class ElevenLabsTTSEngine(BaseTTSEngine):
             if not data:
                 continue
             buf += data
-            # Đảm bảo độ dài byte là số chẵn (16-bit = 2 bytes / mẫu)
             aligned_len = (len(buf) // 2) * 2
             if aligned_len >= chunk_target_bytes:
-                chunk_bytes = buf[:aligned_len]
-                buf = buf[aligned_len:]
-                pcm_arr = np.frombuffer(chunk_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-                yield TTSAudioChunk(pcm_data=pcm_arr, sample_rate=24000, is_last=False)
+                chunk_bytes, buf = buf[:aligned_len], buf[aligned_len:]
+                yield TTSAudioChunk(pcm_data=self._decode_pcm16(chunk_bytes), sample_rate=24000, is_last=False)
 
-        # Xử lý phần còn lại trong buffer
-        if buf and len(buf) >= 2:
+        if len(buf) >= 2:
             aligned_len = (len(buf) // 2) * 2
-            chunk_bytes = buf[:aligned_len]
-            pcm_arr = np.frombuffer(chunk_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-            yield TTSAudioChunk(pcm_data=pcm_arr, sample_rate=24000, is_last=True)
+            yield TTSAudioChunk(pcm_data=self._decode_pcm16(buf[:aligned_len]), sample_rate=24000, is_last=True)
         else:
-            # Chunk rỗng đánh dấu kết thúc
             yield TTSAudioChunk(pcm_data=np.array([], dtype=np.float32), sample_rate=24000, is_last=True)
 
     def test_connection(self) -> Tuple[bool, str]:

@@ -6,10 +6,9 @@ AI Audio Translator (SOICT / HUST)
 import io
 import asyncio
 import logging
-from typing import Generator
 import numpy as np
 
-from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig
+from .base import BaseTTSEngine, TTSConfig
 
 logger = logging.getLogger("EdgeTTS")
 
@@ -41,11 +40,14 @@ class EdgeTTSEngine(BaseTTSEngine):
                     voice=config.voice_id,
                     rate=rate_str
                 )
-                audio_stream = io.BytesIO()
-                async for chunk in communicate.stream():
-                    if chunk["type"] == "audio":
-                        audio_stream.write(chunk["data"])
-                val = audio_stream.getvalue()
+                async def _collect() -> bytes:
+                    audio_stream = io.BytesIO()
+                    async for chunk in communicate.stream():
+                        if chunk["type"] == "audio":
+                            audio_stream.write(chunk["data"])
+                    return audio_stream.getvalue()
+
+                val = await asyncio.wait_for(_collect(), timeout=12.0)
                 if val:
                     return val
             except Exception as e:
@@ -75,29 +77,4 @@ class EdgeTTSEngine(BaseTTSEngine):
             return data.astype(np.float32), sr
         finally:
             loop.close()
-
-    def synthesize_stream(
-        self, text: str, config: TTSConfig
-    ) -> Generator[TTSAudioChunk, None, None]:
-        text_clean = text.strip()
-        if not text_clean:
-            return
-
-        data, sr = self.synthesize(text_clean, config)
-        if len(data) == 0:
-            return
-
-        chunk_size = int(sr * 0.1)  # Khung 100ms
-        for i in range(0, len(data), chunk_size):
-            yield TTSAudioChunk(
-                pcm_data=data[i:i + chunk_size],
-                sample_rate=sr,
-                is_last=False
-            )
-
-        yield TTSAudioChunk(
-            pcm_data=np.array([], dtype=np.float32),
-            sample_rate=sr,
-            is_last=True
-        )
 

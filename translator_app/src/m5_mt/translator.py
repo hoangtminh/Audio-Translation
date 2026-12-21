@@ -44,6 +44,17 @@ class TextTranslator:
         tốt nhất có hỗ trợ kèm thông báo rõ ràng cho người dùng.
     """
 
+    PRIORITY_KEYS = ("argos", "marian_ct2", "bergamot", "nllb", "m2m100", "deepl", "google_api")
+    _ENGINE_DISPLAY_NAMES: Dict[str, str] = {
+        "argos": "Argos Translate",
+        "marian_ct2": "MarianMT (CT2 INT8)",
+        "bergamot": "Bergamot (intgemm8)",
+        "nllb": "NLLB-200 INT8",
+        "m2m100": "M2M-100 418M",
+        "deepl": "DeepL Free API",
+        "google_api": "Google Translate API",
+    }
+
     def __init__(
         self,
         mode: str = "argos",
@@ -142,8 +153,7 @@ class TextTranslator:
         4. DeepL (nếu cặp ngôn ngữ được hỗ trợ và có key).
         5. Google Translate API (Fallback toàn năng luôn hỗ trợ).
         """
-        priority_keys = ["argos", "marian_ct2", "bergamot", "nllb", "m2m100", "deepl", "google_api"]
-        for key in priority_keys:
+        for key in self.PRIORITY_KEYS:
             eng = self.engines[key]
             try:
                 if eng.is_available(src_lang, tgt_lang):
@@ -230,6 +240,15 @@ class TextTranslator:
             return lowered[0].upper() + lowered[1:]
         return text
 
+    def _record_history(self, src: str, tgt: str, duration: float) -> None:
+        self.session_history.append({
+            "src": src,
+            "tgt": tgt,
+            "engine": self.last_used_engine,
+            "duration": duration,
+            "time": time.time(),
+        })
+
     def translate(self, text: str, src_lang: str, tgt_lang: str) -> Tuple[str, float]:
         """
         Dịch văn bản từ src_lang sang tgt_lang với cơ chế Cache ➔ Tương thích ngôn ngữ ➔ Đa tầng Fallback.
@@ -247,91 +266,60 @@ class TextTranslator:
             self.last_used_engine = "Giữ nguyên"
             return clean_text, time.perf_counter() - start_t
 
-        # ---------------------------------------------------------------------
-        # 1. KIỂM TRA BỘ ĐỆM CACHE (Tầng 0: RAM LRU 0.01ms / SQLite DB 0.2ms)
-        # ---------------------------------------------------------------------
+        # 1. Kiểm tra bộ đệm Cache (Tầng 0: RAM LRU / SQLite DB)
         if self.enable_cache:
             cached_entry = self.cache.get(clean_text, s_lang, t_lang)
             if cached_entry:
-                cached_text, cache_type = cached_entry
+                cached_text, _ = cached_entry
                 self.last_used_engine = "Cache"
                 dur = time.perf_counter() - start_t
-                self.session_history.append({
-                    "src": clean_text,
-                    "tgt": cached_text,
-                    "engine": self.last_used_engine,
-                    "duration": dur,
-                    "time": time.time()
-                })
+                self._record_history(clean_text, cached_text, dur)
                 return cached_text, dur
 
-        # ---------------------------------------------------------------------
-        # 2. XÂY DỰNG PIPELINE XỬ LÝ THEO CHẾ ĐỘ & KIỂM TRA TƯƠNG THÍCH NGÔN NGỮ
-        # ---------------------------------------------------------------------
+        # 2. Xây dựng pipeline xử lý theo chế độ & kiểm tra tương thích ngôn ngữ
         mode = self.mode
         pipeline: List[Tuple[str, BaseMTEngine]] = []
         is_auto_switched = False
         switched_from = ""
 
         if mode in ("auto", "offline_first"):
-            # Chế độ tự động đa tầng (ưu tiên Argos mặc định trước khi xét các engine khác):
-            # Argos -> MarianMT CT2 -> Bergamot -> NLLB-200 -> M2M-100 -> DeepL -> Google API
-            if self.argos.is_available(s_lang, t_lang):
-                pipeline.append(("Argos Translate", self.argos))
-            if self.marian.is_available(s_lang, t_lang):
-                pipeline.append(("MarianMT (CT2 INT8)", self.marian))
-            if self.bergamot.is_available(s_lang, t_lang):
-                pipeline.append(("Bergamot (intgemm8)", self.bergamot))
-            if self.nllb.is_available(s_lang, t_lang):
-                pipeline.append(("NLLB-200 INT8", self.nllb))
-            if self.m2m100.is_available(s_lang, t_lang):
-                pipeline.append(("M2M-100 418M", self.m2m100))
-            if self.deepl.is_available(s_lang, t_lang):
-                pipeline.append(("DeepL Free API", self.deepl))
-            pipeline.append(("Google Translate API", self.google_api))
+            for key in self.PRIORITY_KEYS:
+                eng = self.engines[key]
+                if eng.is_available(s_lang, t_lang):
+                    pipeline.append((self._ENGINE_DISPLAY_NAMES[key], eng))
 
         elif mode == "cloud_only":
-            if self.deepl.is_available(s_lang, t_lang):
-                pipeline.append(("DeepL Free API", self.deepl))
-            pipeline.append(("Google Translate API", self.google_api))
+            for key in ("deepl", "google_api"):
+                eng = self.engines[key]
+                if eng.is_available(s_lang, t_lang):
+                    pipeline.append((self._ENGINE_DISPLAY_NAMES[key], eng))
 
         else:
-            # Người dùng chọn đích danh một engine:
-            selected_key = mode
-            selected_eng = self.engines.get(selected_key)
-
+            selected_eng = self.engines.get(mode)
             if selected_eng and selected_eng.is_available(s_lang, t_lang):
-                # Engine được chọn hỗ trợ đầy đủ cặp ngôn ngữ này
                 pipeline.append((selected_eng.engine_name, selected_eng))
-                # Thêm Google API và các engine khác làm fallback nếu engine chính gặp sự cố mạng/lỗi
-                if selected_key != "google_api":
-                    pipeline.append(("Google API", self.google_api))
+                if mode != "google_api" and self.google_api.is_available(s_lang, t_lang):
+                    pipeline.append((self.google_api.engine_name, self.google_api))
             else:
-                # YÊU CẦU ĐẶC BIỆT: Model được chọn KHÔNG hỗ trợ cặp ngôn ngữ này!
-                # Tự động chuyển đổi sang model tốt nhất đáp ứng được cặp ngôn ngữ này.
                 is_auto_switched = True
-                switched_from = selected_eng.engine_name if selected_eng else selected_key
+                switched_from = selected_eng.engine_name if selected_eng else mode
                 best_key, best_eng = self.get_best_engine_for(s_lang, t_lang)
                 logger.warning(
                     f"[M5 Router] Engine '{switched_from}' không hỗ trợ {s_lang} ➔ {t_lang}. "
                     f"Tự động chuyển tiếp sang '{best_eng.engine_name}'."
                 )
-                pipeline.append((f"{best_eng.engine_name} [Tự động thay thế]", best_eng))
-                if best_key != "google_api":
-                    pipeline.append(("Google API", self.google_api))
+                if best_eng.is_available(s_lang, t_lang):
+                    pipeline.append((f"{best_eng.engine_name} [Tự động thay thế]", best_eng))
+                if best_key != "google_api" and self.google_api.is_available(s_lang, t_lang):
+                    pipeline.append((self.google_api.engine_name, self.google_api))
 
-        # ---------------------------------------------------------------------
-        # 3. THỰC THI CHUỖI FALLBACK
-        # ---------------------------------------------------------------------
+        # 3. Thực thi chuỗi fallback
         translated = ""
         used_engine = ""
         last_error = None
 
         for engine_label, engine in pipeline:
             try:
-                if not engine.is_available(s_lang, t_lang):
-                    continue
-
                 candidate = engine.translate(clean_text, s_lang, t_lang)
                 if candidate and candidate.strip():
                     translated = candidate.strip()
@@ -343,9 +331,7 @@ class TextTranslator:
                 last_error = e
                 continue
 
-        # ---------------------------------------------------------------------
-        # 4. GHI NHẬN KẾT QUẢ & CẬP NHẬT CACHE
-        # ---------------------------------------------------------------------
+        # 4. Ghi nhận kết quả & cập nhật Cache
         duration = time.perf_counter() - start_t
 
         if translated:
@@ -357,13 +343,7 @@ class TextTranslator:
             if self.enable_cache:
                 self.cache.put(clean_text, s_lang, t_lang, translated)
 
-            self.session_history.append({
-                "src": clean_text,
-                "tgt": translated,
-                "engine": self.last_used_engine,
-                "duration": duration,
-                "time": time.time()
-            })
+            self._record_history(clean_text, translated, duration)
         else:
             self.last_used_engine = f"Lỗi ({last_error})" if last_error else "Không có model khả dụng"
             logger.error(f"[M5 Router] Toàn bộ engine đều không thể dịch. Lỗi cuối: {last_error}")

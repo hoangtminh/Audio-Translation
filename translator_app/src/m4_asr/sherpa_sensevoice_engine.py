@@ -4,19 +4,23 @@ Mô hình đa ngôn ngữ (Zh, En, Ja, Ko, Yue) Non-Autoregressive cực nhanh t
 Tích hợp bộ lọc loại bỏ thẻ cảm xúc và sự kiện âm thanh (<|HAPPY|>, <|LAUGHTER|>, <|en|>...).
 """
 
-import re
 import time
 import logging
 from pathlib import Path
 from typing import Optional, Union
 import numpy as np
 
-from src.m4_asr.base_engine import BaseASREngine, ASRResult
+from src.m4_asr.base_engine import (
+    BaseASREngine,
+    ASRResult,
+    SENSEVOICE_TAG_RE,
+    build_word_timings_from_tokens,
+)
 
 
 class SherpaSenseVoiceEngine(BaseASREngine):
     # Regex loại bỏ tất cả thẻ dạng <|TAG|> do SenseVoice sinh ra
-    TAG_REGEX = re.compile(r"<\|.*?\|>")
+    TAG_REGEX = SENSEVOICE_TAG_RE
 
     def __init__(
         self,
@@ -75,26 +79,18 @@ class SherpaSenseVoiceEngine(BaseASREngine):
         self,
         audio_data: np.ndarray,
         sample_rate: int = 16000,
-        language: Optional[str] = None
+        language: Optional[str] = None,
+        word_timestamps: bool = False,
     ) -> ASRResult:
         start_time = time.perf_counter()
         target_lang = language or self.default_lang
 
         if len(audio_data) == 0 or not self.is_available:
-            return ASRResult(
-                text="",
-                language=target_lang,
-                duration_sec=0.0,
-                latency_ms=0.0,
-                engine_name=self.name
-            )
+            return self._empty_result(target_lang)
 
-        duration_sec = len(audio_data) / sample_rate
+        samples, duration_sec = self._prepare_audio(audio_data, sample_rate)
 
-        samples = np.ascontiguousarray(audio_data, dtype=np.float32)
-        if samples.ndim > 1:
-            samples = samples[:, 0]
-
+        words = ()
         try:
             stream = self.recognizer.create_stream()
             # Áp dụng chỉ định ngôn ngữ nếu có (en, zh, ja, ko, yue)
@@ -110,6 +106,12 @@ class SherpaSenseVoiceEngine(BaseASREngine):
             raw_text = stream.result.text
             # Loại bỏ các thẻ cảm xúc / nhãn âm thanh
             cleaned_text = self.TAG_REGEX.sub("", raw_text).strip()
+            words = build_word_timings_from_tokens(
+                getattr(stream.result, "tokens", None),
+                getattr(stream.result, "timestamps", None),
+                duration_sec,
+                tag_pattern=self.TAG_REGEX,
+            )
         except Exception as e:
             logging.error(f"[SherpaSenseVoice] Lỗi khi giải mã âm thanh: {e}")
             cleaned_text = ""
@@ -121,5 +123,6 @@ class SherpaSenseVoiceEngine(BaseASREngine):
             language=target_lang,
             duration_sec=duration_sec,
             latency_ms=latency_ms,
-            engine_name=self.name
+            engine_name=self.name,
+            words=words,
         )

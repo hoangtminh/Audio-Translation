@@ -9,7 +9,7 @@ import threading
 from typing import Dict, Generator, Tuple, Any
 import numpy as np
 
-from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig
+from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig, build_search_dirs
 
 logger = logging.getLogger("PiperTTS")
 
@@ -25,11 +25,7 @@ class PiperTTSEngine(BaseTTSEngine):
 
     def __init__(self, models_dir: str, extra_dirs: list | None = None):
         self.models_dir = str(models_dir)
-        self.search_dirs = [self.models_dir]
-        for d in (extra_dirs or []):
-            sd = str(d)
-            if sd not in self.search_dirs:
-                self.search_dirs.append(sd)
+        self.search_dirs = build_search_dirs(self.models_dir, extra_dirs)
         self._loaded_voices: dict = {}
 
     def reload(self):
@@ -57,7 +53,7 @@ class PiperTTSEngine(BaseTTSEngine):
             return self._loaded_voices[voice_id]
 
         onnx_path, json_path = self._get_model_paths(voice_id)
-        if not self.is_voice_available(voice_id):
+        if not (os.path.isfile(onnx_path) and os.path.isfile(json_path)):
             raise FileNotFoundError(f"Không tìm thấy file model cho giọng: {voice_id} tại {self.models_dir}")
 
         cache_key = (onnx_path, json_path)

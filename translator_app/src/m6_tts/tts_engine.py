@@ -37,6 +37,21 @@ class TextToSpeechEngine:
         """Tên engine TTS đang được kích hoạt thực tế."""
         return getattr(self.manager, "active_engine_name", "TTS")
 
+    def _build_config(
+        self,
+        lang: str,
+        voice_id: Optional[str],
+        speed: float,
+        engine: Optional[str],
+    ) -> TTSConfig:
+        target_voice = voice_id or self.default_voices.get(lang, "en-US-JennyNeural")
+        return TTSConfig(
+            voice_id=target_voice,
+            language=lang,
+            engine=engine or "auto",
+            speed=speed,
+        )
+
     def synthesize(
         self,
         text: str,
@@ -56,25 +71,16 @@ class TextToSpeechEngine:
         if not text_clean:
             return np.zeros(0, dtype=np.float32), 24000, 0.0
 
-        target_voice = voice_id or self.default_voices.get(lang, "en-US-JennyNeural")
-
-        config = TTSConfig(
-            voice_id=target_voice,
-            language=lang,
-            engine=engine or "auto",
-            speed=speed
-        )
+        config = self._build_config(lang, voice_id, speed, engine)
 
         try:
             pcm, sr = self.manager.synthesize(text_clean, config)
             self.last_error = getattr(self.manager, "last_error", None)
-            duration = time.time() - start_t
-            return pcm, sr, duration
+            return pcm, sr, time.time() - start_t
         except Exception as e:
             self.last_error = str(e)
             logger.error(f"[M6 Facade] Lỗi tổng hợp TTS: {e}")
-            duration = time.time() - start_t
-            return np.zeros(0, dtype=np.float32), 24000, duration
+            return np.zeros(0, dtype=np.float32), 24000, time.time() - start_t
 
     def synthesize_stream(
         self,
@@ -85,11 +91,4 @@ class TextToSpeechEngine:
         engine: Optional[str] = "auto"
     ) -> Generator[TTSAudioChunk, None, None]:
         """Tổng hợp stream âm thanh theo từng chunk nhỏ."""
-        target_voice = voice_id or self.default_voices.get(lang, "en-US-JennyNeural")
-        config = TTSConfig(
-            voice_id=target_voice,
-            language=lang,
-            engine=engine or "auto",
-            speed=speed
-        )
-        yield from self.manager.synthesize_stream(text, config)
+        yield from self.manager.synthesize_stream(text, self._build_config(lang, voice_id, speed, engine))

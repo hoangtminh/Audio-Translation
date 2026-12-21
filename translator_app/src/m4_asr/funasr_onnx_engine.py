@@ -3,18 +3,17 @@ Module M4: FunASR-ONNX SenseVoice Engine
 Mô hình SenseVoice-Small ONNX từ Alibaba DAMO Academy qua thư viện funasr-onnx.
 """
 
-import re
 import time
 import logging
 from pathlib import Path
-from typing import Optional, Union
+from typing import Union
 import numpy as np
 
-from src.m4_asr.base_engine import BaseASREngine, ASRResult
+from src.m4_asr.base_engine import BaseASREngine, ASRResult, SENSEVOICE_TAG_RE
 
 
 class FunASRONNXEngine(BaseASREngine):
-    TAG_REGEX = re.compile(r"<\|.*?\|>")
+    TAG_REGEX = SENSEVOICE_TAG_RE
 
     def __init__(self, model_dir: Union[str, Path], quantize: bool = True):
         self.model_dir = Path(model_dir)
@@ -55,23 +54,15 @@ class FunASRONNXEngine(BaseASREngine):
         self,
         audio_data: np.ndarray,
         sample_rate: int = 16000,
-        language: str = "auto"
+        language: str = "auto",
+        word_timestamps: bool = False,
     ) -> ASRResult:
         start_time = time.perf_counter()
 
         if len(audio_data) == 0 or not self.is_available:
-            return ASRResult(
-                text="",
-                language=language,
-                duration_sec=0.0,
-                latency_ms=0.0,
-                engine_name=self.name
-            )
+            return self._empty_result(language)
 
-        duration_sec = len(audio_data) / sample_rate
-        samples = np.ascontiguousarray(audio_data, dtype=np.float32)
-        if samples.ndim > 1:
-            samples = samples[:, 0]
+        samples, duration_sec = self._prepare_audio(audio_data, sample_rate)
 
         try:
             result = self.model(samples, fs=sample_rate)

@@ -32,6 +32,7 @@ class GoogleCloudTTSEngine(BaseTTSEngine):
 
     GOOGLE_TTS_ENDPOINT = "https://texttospeech.googleapis.com/v1/text:synthesize"
     GOOGLE_VOICES_ENDPOINT = "https://texttospeech.googleapis.com/v1/voices"
+    GOOGLE_VOICE_INDICATORS = ("neural2", "wavenet", "chirp", "standard", "studio", "polyglot", "journey")
 
     # Bản đồ ngôn ngữ tiêu chuẩn -> Google Language Code & Default Voice
     DEFAULT_VOICE_MAP: Dict[str, Dict[str, str]] = {
@@ -177,8 +178,7 @@ class GoogleCloudTTSEngine(BaseTTSEngine):
         voice_id = (config.voice_id or "").strip()
 
         # Nếu voice_id chính là tên chuẩn của Google (chứa Neural2, Wavenet, Chirp, Standard, Studio)
-        google_indicators = ["Neural2", "Wavenet", "Chirp", "Standard", "Studio", "Polyglot", "Journey"]
-        if any(ind.lower() in voice_id.lower() for ind in google_indicators):
+        if any(ind in voice_id.lower() for ind in self.GOOGLE_VOICE_INDICATORS):
             # Tách mã ngôn ngữ từ tên giọng, ví dụ 'vi-VN-Neural2-A' -> 'vi-VN'
             parts = voice_id.split("-")
             if len(parts) >= 2 and len(parts[0]) == 2 and len(parts[1]) == 2:
@@ -264,23 +264,9 @@ class GoogleCloudTTSEngine(BaseTTSEngine):
             return
 
         # Phân tách thành các câu ngắn bằng dấu ngắt câu
-        sentences = [s.strip() for s in re.split(r"([.!?;:\n]+)", text_clean) if s.strip()]
-        merged_sentences = []
-        buf = ""
-        for s in sentences:
-            if re.match(r"^[.!?;:\n]+$", s):
-                buf += s
-                merged_sentences.append(buf.strip())
-                buf = ""
-            else:
-                if buf:
-                    merged_sentences.append(buf.strip())
-                buf = s
-        if buf:
-            merged_sentences.append(buf.strip())
-
-        if not merged_sentences:
-            merged_sentences = [text_clean]
+        merged_sentences = [
+            s.strip() for s in re.findall(r"[^.!?;:\n]+[.!?;:\n]*", text_clean) if s.strip()
+        ] or [text_clean]
 
         total = len(merged_sentences)
         for i, sentence in enumerate(merged_sentences):

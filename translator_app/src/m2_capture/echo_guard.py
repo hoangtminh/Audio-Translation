@@ -8,7 +8,7 @@ import threading
 from typing import Optional
 import numpy as np
 
-from src.core.device_utils import query_pipewire_devices
+from src.core.device_utils import parse_pipewire_target_id, query_pipewire_devices
 
 
 def _butterworth_hp2_sos_and_zi(cutoff_hz: float, sample_rate: int):
@@ -92,31 +92,18 @@ class FullDuplexEchoCanceller:
                 self._sos_zi = None
                 self._sos_zi_template = None
 
-    def reset_filter(self):
+    def reset(self):
         """Đặt lại trạng thái bộ lọc thông cao."""
         with self._lock:
             if self._sos_zi_template is not None:
                 self._sos_zi = self._sos_zi_template.copy()
-
-    def reset(self):
-        """Đặt lại trạng thái bộ lọc."""
-        self.reset_filter()
 
     def resolve_input_device(self, device_id: Optional[str]) -> Optional[str]:
         """
         Tự động định tuyến M2 sang nguồn `Echo Cancellation Source` (WebRTC AEC3 C++ của PipeWire)
         khi bật khử vọng và người dùng chưa chỉ định cứng một thiết bị phần cứng cụ thể.
         """
-        if not self.enabled:
-            return device_id
-
-        cleaned = str(device_id).strip().lower() if device_id is not None else ""
-        is_default_selection = (
-            not cleaned
-            or cleaned.startswith("default")
-            or cleaned.startswith("auto")
-        )
-        if not is_default_selection:
+        if not self.enabled or parse_pipewire_target_id(device_id) is not None:
             return device_id
 
         try:
@@ -135,21 +122,11 @@ class FullDuplexEchoCanceller:
         if len(pcm_f32) == 0:
             return pcm_f32
 
-        centered = (pcm_f32 - np.mean(pcm_f32)).astype(np.float32)
         if self._sos is not None:
             try:
                 with self._lock:
-                    if self._sos_zi is None:
-                        self._sos_zi = (
-                            self._sos_zi_template.copy()
-                            if self._sos_zi_template is not None
-                            else np.zeros((1, 2), dtype=np.float64)
-                        )
-                    filtered, self._sos_zi = _sosfilt_hp2_df2t(self._sos, centered, self._sos_zi)
+                    filtered, self._sos_zi = _sosfilt_hp2_df2t(self._sos, pcm_f32, self._sos_zi)
                 return filtered
             except Exception:
-                return centered
-        return centered
-
-
-EchoAndVibrationGuard = FullDuplexEchoCanceller
+                pass
+        return (pcm_f32 - np.mean(pcm_f32)).astype(np.float32)

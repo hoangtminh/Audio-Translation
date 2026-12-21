@@ -77,23 +77,21 @@ class GeminiSummarizer:
                 "maxOutputTokens": max_tokens,
             },
         }
-        resp = self._post(
-            self._endpoint(),
-            params={"key": api_key},
-            json=payload,
-            timeout=self.timeout,
-        )
+        def _send(model_name: Optional[str] = None):
+            return self._post(
+                self._endpoint(model_name),
+                params={"key": api_key},
+                json=payload,
+                timeout=self.timeout,
+            )
+
+        resp = _send()
 
         # Nếu model cũ bị Google gỡ/404, tự động fallback sang gemini-flash-lite-latest
         if resp.status_code == 404 and self.model != "gemini-flash-lite-latest":
             logger.warning(f"[GeminiSummary] Model {self.model} trả về 404, chuyển sang gemini-flash-lite-latest.")
             self.model = "gemini-flash-lite-latest"
-            resp = self._post(
-                self._endpoint(self.model),
-                params={"key": api_key},
-                json=payload,
-                timeout=self.timeout,
-            )
+            resp = _send(self.model)
 
         if resp.status_code == 400:
             raise RuntimeError(f"Yêu cầu không hợp lệ (HTTP 400): {resp.text[:200]}")
@@ -148,29 +146,30 @@ class GeminiSummarizer:
             elif clean_src:
                 lines.append(f"[{ts}] Người nói: {clean_src}")
 
+        if not lines:
+            return previous_summary
+
         dialogue_block = "\n".join(lines)
         prev_block = previous_summary.strip()
 
         if prev_block:
-            prompt = (
-                f"Bạn là trợ lý tóm tắt hội thoại theo thời gian thực.\n"
-                f"Hãy cập nhật bản tóm tắt các ý chính từ người nói bằng ngôn ngữ: {lang_label}.\n"
-                f"Yêu cầu:\n"
-                f"- Trình bày ngắn gọn bằng các gạch đầu dòng (- ).\n"
-                f"- Gộp các ý trùng lặp, giữ thông tin quan trọng từ bản tóm tắt trước và bổ sung nội dung mới.\n"
-                f"- Chỉ dựa trên lời thoại được cung cấp, không suy diễn thêm.\n\n"
-                f"Bản tóm tắt trước đó:\n{prev_block}\n\n"
-                f"Các câu thoại mới:\n{dialogue_block}"
-            )
+            task_line = f"Hãy cập nhật bản tóm tắt các ý chính từ người nói bằng ngôn ngữ: {lang_label}."
+            extra_rule = "- Gộp các ý trùng lặp, giữ thông tin quan trọng từ bản tóm tắt trước và bổ sung nội dung mới.\n"
+            body = f"Bản tóm tắt trước đó:\n{prev_block}\n\nCác câu thoại mới:\n{dialogue_block}"
         else:
-            prompt = (
-                f"Bạn là trợ lý tóm tắt hội thoại theo thời gian thực.\n"
-                f"Hãy tóm tắt các nội dung chính từ người nói bằng ngôn ngữ: {lang_label}.\n"
-                f"Yêu cầu:\n"
-                f"- Trình bày ngắn gọn, súc tích bằng các gạch đầu dòng (- ).\n"
-                f"- Chỉ dựa trên lời thoại được cung cấp, không suy diễn thêm.\n\n"
-                f"Đoạn hội thoại:\n{dialogue_block}"
-            )
+            task_line = f"Hãy tóm tắt các nội dung chính từ người nói bằng ngôn ngữ: {lang_label}."
+            extra_rule = ""
+            body = f"Đoạn hội thoại:\n{dialogue_block}"
+
+        prompt = (
+            f"Bạn là trợ lý tóm tắt hội thoại theo thời gian thực.\n"
+            f"{task_line}\n"
+            f"Yêu cầu:\n"
+            f"- Trình bày ngắn gọn, súc tích bằng các gạch đầu dòng (- ).\n"
+            f"{extra_rule}"
+            f"- Chỉ dựa trên lời thoại được cung cấp, không suy diễn thêm.\n\n"
+            f"{body}"
+        )
 
         return self._call_generate_content(prompt, temperature=0.2, max_tokens=512)
 
@@ -285,41 +284,51 @@ class ConversationSummaryManager:
 
         self._emit_status(f"Đang tóm tắt {len(batch)} câu thoại...", "running")
 
-        def _worker():
-            try:
-                summary = self.summarizer.summarize(
-                    utterances=batch,
-                    target_lang=target_lang,
-                    previous_summary=prev_summary,
-                )
-                updated_at = time.strftime("%H:%M:%S")
-                with self._lock:
-                    self._current_summary = summary
-                    self._total_utterances_summarized += len(batch)
-                    total_count = self._total_utterances_summarized
-                    self._is_summarizing = False
-
-                meta = {
-                    "updated_at": updated_at,
-                    "batch_count": len(batch),
-                    "total_count": total_count,
-                    "target_lang": target_lang,
-                }
-                if self.on_summary_ready:
-                    self.on_summary_ready(summary, meta)
-                self._emit_status(f"Cập nhật lúc {updated_at}", "idle")
-            except Exception as exc:
-                logger.warning(f"[Summary] Tóm tắt Gemini thất bại: {exc}")
-                with self._lock:
-                    # Khôi phục các câu thoại chưa tóm tắt được để thử lại ở chu kỳ sau
-                    self._pending_utterances = batch + self._pending_utterances
-                    self._is_summarizing = False
-                self._emit_status(f"Lỗi Gemini: {exc}", "error")
-
         if async_mode:
-            t = threading.Thread(target=_worker, daemon=True, name="GeminiSummaryWorker")
+            t = threading.Thread(
+                target=self._run_summary_worker,
+                args=(batch, prev_summary, target_lang),
+                daemon=True,
+                name="GeminiSummaryWorker",
+            )
             t.start()
         else:
-            _worker()
+            self._run_summary_worker(batch, prev_summary, target_lang)
         return True
+
+    def _run_summary_worker(
+        self,
+        batch: List[Tuple[str, str, str]],
+        prev_summary: str,
+        target_lang: str,
+    ) -> None:
+        try:
+            summary = self.summarizer.summarize(
+                utterances=batch,
+                target_lang=target_lang,
+                previous_summary=prev_summary,
+            )
+            updated_at = time.strftime("%H:%M:%S")
+            with self._lock:
+                self._current_summary = summary
+                self._total_utterances_summarized += len(batch)
+                total_count = self._total_utterances_summarized
+                self._is_summarizing = False
+
+            meta = {
+                "updated_at": updated_at,
+                "batch_count": len(batch),
+                "total_count": total_count,
+                "target_lang": target_lang,
+            }
+            if self.on_summary_ready:
+                self.on_summary_ready(summary, meta)
+            self._emit_status(f"Cập nhật lúc {updated_at}", "idle")
+        except Exception as exc:
+            logger.warning(f"[Summary] Tóm tắt Gemini thất bại: {exc}")
+            with self._lock:
+                # Khôi phục các câu thoại chưa tóm tắt được để thử lại ở chu kỳ sau
+                self._pending_utterances = batch + self._pending_utterances
+                self._is_summarizing = False
+            self._emit_status(f"Lỗi Gemini: {exc}", "error")
 

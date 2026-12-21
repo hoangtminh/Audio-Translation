@@ -37,7 +37,7 @@ class ArgosMTEngine(BaseMTEngine):
 
     def __init__(self, models_dir: Optional[str] = None):
         super().__init__(engine_name="Argos Translate", is_offline=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._initialized = False
         self._argos_available = False
         self._index_updated = False
@@ -75,6 +75,18 @@ class ArgosMTEngine(BaseMTEngine):
         base = raw.split("-")[0].split("_")[0]
         return _ARGOS_CODE_ALIASES.get(base, base)
 
+    def _clear_lang_cache(self) -> None:
+        if hasattr(self._argos_translate.get_installed_languages, "cache_clear"):
+            self._argos_translate.get_installed_languages.cache_clear()
+
+    def _get_translation(self, s: str, t: str):
+        installed_langs = self._argos_translate.get_installed_languages()
+        from_lang = next((l for l in installed_langs if l.code == s), None)
+        to_lang = next((l for l in installed_langs if l.code == t), None)
+        if not from_lang or not to_lang:
+            return None
+        return from_lang.get_translation(to_lang)
+
     def reload(self):
         """Nạp lại danh sách gói Argos từ đĩa sau khi cài/gỡ."""
         with self._lock:
@@ -83,8 +95,7 @@ class ArgosMTEngine(BaseMTEngine):
             if not self._ensure_initialized():
                 return
             self._auto_install_local_models()
-            if hasattr(self._argos_translate.get_installed_languages, "cache_clear"):
-                self._argos_translate.get_installed_languages.cache_clear()
+            self._clear_lang_cache()
 
     def _init_argos(self):
         try:
@@ -150,8 +161,8 @@ class ArgosMTEngine(BaseMTEngine):
                                 except OSError:
                                     pass
 
-            if installed_any and hasattr(self._argos_translate.get_installed_languages, "cache_clear"):
-                self._argos_translate.get_installed_languages.cache_clear()
+            if installed_any:
+                self._clear_lang_cache()
         except Exception as e:
             logger.warning(f"[ArgosMTEngine] Lỗi quét mô hình nội bộ: {e}")
 
@@ -163,14 +174,7 @@ class ArgosMTEngine(BaseMTEngine):
         s = self._norm_code(src_lang)
         t = self._norm_code(tgt_lang)
         try:
-            installed_langs = self._argos_translate.get_installed_languages()
-            from_lang = next((l for l in installed_langs if l.code == s), None)
-            to_lang = next((l for l in installed_langs if l.code == t), None)
-            if not from_lang or not to_lang:
-                return False
-
-            translation = from_lang.get_translation(to_lang)
-            return translation is not None
+            return self._get_translation(s, t) is not None
         except Exception:
             return False
 
@@ -212,6 +216,7 @@ class ArgosMTEngine(BaseMTEngine):
         - Ưu tiên tìm gói trực tiếp src -> tgt (và tgt -> src nếu bidirectional=True).
         - Nếu không có gói trực tiếp và allow_pivot=True, tự động tải gói bắc cầu qua 'en' (src->en & en->tgt).
         """
+        emit = progress_callback or (lambda _: None)
         s = self._norm_code(src_lang)
         t = self._norm_code(tgt_lang)
 
@@ -221,17 +226,14 @@ class ArgosMTEngine(BaseMTEngine):
         need_forward = not self.is_available(s, t)
         need_reverse = bidirectional and not self.is_available(t, s)
         if not need_forward and not need_reverse:
-            if progress_callback:
-                progress_callback(f"Mô hình ngoại tuyến ({s} -> {t}) đã sẵn sàng.")
+            emit(f"Mô hình ngoại tuyến ({s} -> {t}) đã sẵn sàng.")
             return True
 
         if not self._ensure_initialized():
-            if progress_callback:
-                progress_callback("Lỗi: Thư viện Argos Translate chưa sẵn sàng.")
+            emit("Lỗi: Thư viện Argos Translate chưa sẵn sàng.")
             return False
 
-        if progress_callback:
-            progress_callback(f"Đang cập nhật chỉ mục gói dịch ({s} ➔ {t})...")
+        emit(f"Đang cập nhật chỉ mục gói dịch ({s} ➔ {t})...")
 
         with self._lock:
             if not self._index_updated:
@@ -239,16 +241,14 @@ class ArgosMTEngine(BaseMTEngine):
                     self._argos_package.update_package_index()
                     self._index_updated = True
                 except Exception as e:
-                    if progress_callback:
-                        progress_callback(f"Lỗi cập nhật index: {e}")
+                    emit(f"Lỗi cập nhật index: {e}")
                     logger.warning(f"[ArgosMTEngine] Lỗi cập nhật index: {e}")
                     return False
 
             try:
                 available_packages = self._argos_package.get_available_packages()
             except Exception as e:
-                if progress_callback:
-                    progress_callback(f"Không thể đọc danh mục gói: {e}")
+                emit(f"Không thể đọc danh mục gói: {e}")
                 return False
 
             def _collect_for_pair(a: str, b: str) -> List:
@@ -279,18 +279,15 @@ class ArgosMTEngine(BaseMTEngine):
 
             if not packages_to_install and not self.is_available(s, t):
                 msg = f"Không tìm thấy gói dịch khả dụng cho cặp {s} -> {t}"
-                if progress_callback:
-                    progress_callback(msg)
+                emit(msg)
                 logger.warning(f"[ArgosMTEngine] {msg}")
                 return False
 
             for pkg in packages_to_install:
-                if progress_callback:
-                    progress_callback(f"Đang tải gói {pkg.from_name} ➔ {pkg.to_name}...")
+                emit(f"Đang tải gói {pkg.from_name} ➔ {pkg.to_name}...")
                 try:
                     download_path = pkg.download()
-                    if progress_callback:
-                        progress_callback(f"Đang cài đặt gói {pkg.from_name} ➔ {pkg.to_name}...")
+                    emit(f"Đang cài đặt gói {pkg.from_name} ➔ {pkg.to_name}...")
                     self._argos_package.install_from_path(download_path)
                     if os.path.exists(download_path):
                         try:
@@ -299,22 +296,17 @@ class ArgosMTEngine(BaseMTEngine):
                             pass
                 except Exception as e:
                     err_msg = f"Lỗi tải/cài đặt gói {pkg.from_code}->{pkg.to_code}: {e}"
-                    if progress_callback:
-                        progress_callback(err_msg)
+                    emit(err_msg)
                     logger.error(f"[ArgosMTEngine] {err_msg}")
                     return False
 
-            if hasattr(self._argos_translate.get_installed_languages, "cache_clear"):
-                self._argos_translate.get_installed_languages.cache_clear()
+            self._clear_lang_cache()
 
-            is_ok = self.is_available(s, t)
-            if is_ok:
-                if progress_callback:
-                    progress_callback("Cài đặt mô hình ngoại tuyến hoàn tất.")
+            if self.is_available(s, t):
+                emit("Cài đặt mô hình ngoại tuyến hoàn tất.")
                 logger.info(f"[ArgosMTEngine] Đã cài đặt xong mô hình {s} -> {t}")
                 return True
-            if progress_callback:
-                progress_callback(f"Đã tải gói nhưng chưa kích hoạt được cặp {s} -> {t}")
+            emit(f"Đã tải gói nhưng chưa kích hoạt được cặp {s} -> {t}")
             return False
 
     def download_language_bridge(
@@ -354,8 +346,7 @@ class ArgosMTEngine(BaseMTEngine):
                             removed = True
                         except OSError:
                             pass
-                if hasattr(self._argos_translate.get_installed_languages, "cache_clear"):
-                    self._argos_translate.get_installed_languages.cache_clear()
+                self._clear_lang_cache()
             except Exception as e:
                 logger.warning(f"[ArgosMTEngine] Lỗi khi gỡ gói {s}->{t}: {e}")
         return removed
@@ -382,14 +373,7 @@ class ArgosMTEngine(BaseMTEngine):
         t = self._norm_code(tgt_lang)
 
         with self._lock:
-            installed_langs = self._argos_translate.get_installed_languages()
-            from_lang = next((l for l in installed_langs if l.code == s), None)
-            to_lang = next((l for l in installed_langs if l.code == t), None)
-
-            if not from_lang or not to_lang:
-                raise RuntimeError(f"Chưa cài đặt model Argos cho cặp {s} -> {t}")
-
-            translation = from_lang.get_translation(to_lang)
+            translation = self._get_translation(s, t)
             if not translation:
                 raise RuntimeError(f"Không tìm thấy model dịch Argos {s} -> {t}")
 
@@ -402,8 +386,7 @@ class ArgosMTEngine(BaseMTEngine):
         with self._lock:
             try:
                 self._argos_package.install_from_path(package_path)
-                if hasattr(self._argos_translate.get_installed_languages, "cache_clear"):
-                    self._argos_translate.get_installed_languages.cache_clear()
+                self._clear_lang_cache()
                 return True
             except Exception as e:
                 logger.error(f"[ArgosMTEngine] Lỗi cài đặt gói {package_path}: {e}")

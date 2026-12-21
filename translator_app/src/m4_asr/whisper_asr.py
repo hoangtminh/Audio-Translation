@@ -89,15 +89,44 @@ class SpeechRecognizer:
         Nhận mảng audio float32 16kHz thật, trả về (transcribed_text, asr_duration_sec).
         Tương thích 100% với chữ ký hàm cũ của SpeechRecognizer.
         """
+        result = self.transcribe_detailed(
+            audio_pcm=audio_pcm,
+            sample_rate=sample_rate,
+            language=language,
+            need_timestamps=False,
+        )
+        return result.text, result.latency_ms / 1000.0
+
+    def transcribe_detailed(
+        self,
+        audio_pcm: np.ndarray,
+        sample_rate: int = 16000,
+        language: str = "vi",
+        need_timestamps: bool = True,
+    ) -> ASRResult:
+        """
+        Nhận diện âm thanh kèm metadata word/token timestamps (tương thích mock `asr.transcribe`).
+        """
+        # Bảo vệ các unit test monkeypatch trực tiếp instance.transcribe = lambda ...
+        if "transcribe" in self.__dict__:
+            text, dur_sec = self.__dict__["transcribe"](audio_pcm, sample_rate, language)
+            dur_audio = (len(audio_pcm) / float(sample_rate)) if (sample_rate > 0 and len(audio_pcm) > 0) else 0.0
+            return ASRResult(
+                text=str(text or ""),
+                language=language,
+                duration_sec=dur_audio,
+                latency_ms=float(dur_sec or 0.0) * 1000.0,
+                engine_name=self.active_engine_name,
+            )
+
         self.ensure_loaded(language=language)
 
         if self._active_engine and self._active_engine.is_available:
-            result: ASRResult = self._active_engine.transcribe(
+            return self._active_engine.transcribe(
                 audio_data=audio_pcm,
                 sample_rate=sample_rate,
-                language=language
+                language=language,
+                word_timestamps=need_timestamps,
             )
-            asr_duration_sec = result.latency_ms / 1000.0
-            return result.text, asr_duration_sec
 
-        return "", 0.0
+        return ASRResult(text="", language=language, duration_sec=0.0, latency_ms=0.0)

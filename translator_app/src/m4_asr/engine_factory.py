@@ -6,6 +6,7 @@ Coordinates model loading and dynamic engine switching based on user settings an
 import logging
 from typing import Dict, Optional
 
+from src.core.config import normalize_lang_code
 from src.core.paths import (
     get_sherpa_zipformer_dir,
     get_sherpa_sensevoice_dir,
@@ -22,6 +23,7 @@ class ASREngineFactory:
     """Bộ điều phối nạp và quản lý vòng đời ASR Engine theo cấu hình."""
 
     _cached_engines: Dict[str, BaseASREngine] = {}
+    _EAST_ASIAN_LANGS = ("zh", "ja", "ko", "yue", "zt")
 
     @classmethod
     def clear_cache(cls):
@@ -79,19 +81,14 @@ class ASREngineFactory:
 
     @classmethod
     def _resolve_engine_key(cls, engine_name: str, src_lang: str) -> str:
-        lang = (src_lang or "vi").lower().split("-")[0].strip()
+        lang = normalize_lang_code(src_lang or "vi")
         if not engine_name or engine_name == "auto":
-            # Chiến lược Auto:
-            # Tiếng Việt -> Sherpa Zipformer Tiếng Việt
             if lang == "vi":
                 return "sherpa_zipformer"
-            # Tiếng Anh -> Sherpa Zipformer Tiếng Anh chuyên biệt
             if lang == "en":
                 return "sherpa_zipformer_en"
-            # Nhóm Đông Á (zh, ja, ko, yue) -> Sherpa SenseVoice
-            if lang in ("zh", "ja", "ko", "yue", "zt"):
+            if lang in cls._EAST_ASIAN_LANGS:
                 return "sherpa_sensevoice"
-            # Các ngôn ngữ châu Âu & còn lại (fr, de, es, ru, ...) -> Faster-Whisper
             return "faster_whisper"
 
         if engine_name == "sherpa_zipformer" and lang == "en":
@@ -108,49 +105,27 @@ class ASREngineFactory:
         model_size: str,
         num_threads: int
     ) -> BaseASREngine:
-        if engine_key == "sherpa_zipformer":
-            return SherpaZipformerEngine(
-                model_dir=get_sherpa_zipformer_dir("vi"),
-                num_threads=num_threads,
-                language="vi"
-            )
-
-        elif engine_key == "sherpa_zipformer_en":
-            return SherpaZipformerEngine(
-                model_dir=get_sherpa_zipformer_dir("en"),
-                num_threads=num_threads,
-                language="en"
-            )
-
-        elif engine_key == "sherpa_sensevoice":
-            lang_code = "auto" if src_lang not in ["en", "zh", "ja", "ko", "yue"] else src_lang
+        lang = normalize_lang_code(src_lang or "vi")
+        if engine_key == "sherpa_sensevoice":
+            lang_code = lang if lang in ("en", "zh", "ja", "ko", "yue") else "auto"
             return SherpaSenseVoiceEngine(
                 model_dir=get_sherpa_sensevoice_dir(),
                 language=lang_code,
-                num_threads=num_threads
-            )
-
-        elif engine_key == "funasr_onnx":
-            return FunASRONNXEngine(
-                model_dir=get_funasr_model_dir(),
-                quantize=True
-            )
-
-        elif engine_key == "faster_whisper":
-            return FasterWhisperEngine(
-                model_size=model_size,
-                device="cpu",
-                compute_type="int8"
-            )
-
-        else:
-            # Mặc định về Sherpa Zipformer theo ngôn ngữ nguồn
-            is_en = (src_lang or "").lower().startswith("en")
-            return SherpaZipformerEngine(
-                model_dir=get_sherpa_zipformer_dir("en" if is_en else "vi"),
                 num_threads=num_threads,
-                language="en" if is_en else "vi"
             )
+
+        if engine_key == "funasr_onnx":
+            return FunASRONNXEngine(model_dir=get_funasr_model_dir(), quantize=True)
+
+        if engine_key == "faster_whisper":
+            return FasterWhisperEngine(model_size=model_size, device="cpu", compute_type="int8")
+
+        zf_lang = "en" if (engine_key == "sherpa_zipformer_en" or (engine_key != "sherpa_zipformer" and lang == "en")) else "vi"
+        return SherpaZipformerEngine(
+            model_dir=get_sherpa_zipformer_dir(zf_lang),
+            num_threads=num_threads,
+            language=zf_lang,
+        )
 
     @classmethod
     def _fallback_engine(
@@ -161,10 +136,10 @@ class ASREngineFactory:
         num_threads: int
     ) -> Optional[BaseASREngine]:
         """Thử lần lượt các engine dự phòng."""
-        lang = (src_lang or "vi").lower().split("-")[0].strip()
-        if lang.startswith("en"):
+        lang = normalize_lang_code(src_lang or "vi")
+        if lang == "en":
             chain = ["sherpa_zipformer_en", "sherpa_sensevoice", "faster_whisper", "sherpa_zipformer"]
-        elif lang in ("zh", "ja", "ko", "yue", "zt"):
+        elif lang in cls._EAST_ASIAN_LANGS:
             chain = ["sherpa_sensevoice", "funasr_onnx", "faster_whisper"]
         elif lang == "vi":
             chain = ["sherpa_zipformer", "sherpa_sensevoice", "faster_whisper", "sherpa_zipformer_en"]

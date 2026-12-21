@@ -11,7 +11,7 @@ from typing import Optional
 import numpy as np
 
 from src.core.paths import get_asr_model_dir, get_user_cache_dir
-from src.m4_asr.base_engine import BaseASREngine, ASRResult
+from src.m4_asr.base_engine import BaseASREngine, ASRResult, ASRWordTiming
 
 
 class FasterWhisperEngine(BaseASREngine):
@@ -82,32 +82,42 @@ class FasterWhisperEngine(BaseASREngine):
         self,
         audio_data: np.ndarray,
         sample_rate: int = 16000,
-        language: str = "vi"
+        language: str = "vi",
+        word_timestamps: bool = False,
     ) -> ASRResult:
         start_time = time.perf_counter()
 
         if len(audio_data) == 0 or not self.is_available:
-            return ASRResult(
-                text="",
-                language=language,
-                duration_sec=0.0,
-                latency_ms=0.0,
-                engine_name=self.name
-            )
+            return self._empty_result(language)
 
-        duration_sec = len(audio_data) / sample_rate
-        samples = np.ascontiguousarray(audio_data, dtype=np.float32)
-        if samples.ndim > 1:
-            samples = samples[:, 0]
+        samples, duration_sec = self._prepare_audio(audio_data, sample_rate)
 
+        words_list = []
         try:
             segments, _ = self.model.transcribe(
                 samples,
                 language=language,
                 beam_size=1,
-                vad_filter=True
+                vad_filter=True,
+                word_timestamps=bool(word_timestamps),
             )
-            text = " ".join([seg.text.strip() for seg in segments]).strip()
+            seg_texts = []
+            for seg in segments:
+                s_txt = (seg.text or "").strip()
+                if s_txt:
+                    seg_texts.append(s_txt)
+                if word_timestamps and getattr(seg, "words", None):
+                    for wd in seg.words:
+                        w_txt = str(getattr(wd, "word", "") or "").strip()
+                        if w_txt:
+                            words_list.append(
+                                ASRWordTiming(
+                                    text=w_txt,
+                                    start_sec=max(0.0, float(getattr(wd, "start", 0.0))),
+                                    end_sec=max(0.0, float(getattr(wd, "end", 0.0))),
+                                )
+                            )
+            text = " ".join(seg_texts).strip()
         except Exception as e:
             logging.error(f"[FasterWhisper] Lỗi transcribe: {e}")
             text = ""
@@ -119,5 +129,6 @@ class FasterWhisperEngine(BaseASREngine):
             language=language,
             duration_sec=duration_sec,
             latency_ms=latency_ms,
-            engine_name=self.name
+            engine_name=self.name,
+            words=tuple(words_list),
         )

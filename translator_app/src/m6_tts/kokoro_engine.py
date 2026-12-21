@@ -11,7 +11,7 @@ import logging
 from typing import Generator
 import numpy as np
 
-from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig
+from .base import BaseTTSEngine, TTSAudioChunk, TTSConfig, build_search_dirs
 
 logger = logging.getLogger("KokoroTTS")
 
@@ -29,11 +29,7 @@ class KokoroONNXEngine(BaseTTSEngine):
     def __init__(self, model_path: str, voices_dir: str, extra_dirs: list | None = None):
         self.model_path = str(model_path)
         self.voices_dir = str(voices_dir)
-        self.search_dirs = [self.voices_dir]
-        for d in (extra_dirs or []):
-            sd = str(d)
-            if sd not in self.search_dirs:
-                self.search_dirs.append(sd)
+        self.search_dirs = build_search_dirs(self.voices_dir, extra_dirs)
         self._kokoro = None
         self._lock = threading.Lock()
 
@@ -86,6 +82,13 @@ class KokoroONNXEngine(BaseTTSEngine):
         resolved = self._resolve_voice_id(voice_id)
         return any(os.path.isfile(os.path.join(d, f"{resolved}.bin")) for d in self.search_dirs)
 
+    def _prepare_params(self, config: TTSConfig) -> tuple[str, float, str]:
+        voice = self._resolve_voice_id(config.voice_id)
+        safe_speed = max(0.5, min(config.speed, 2.0))
+        lang_raw = (config.language or "en").lower().split("-")[0]
+        lang = {"en": "en-us", "fr": "fr-fr"}.get(lang_raw, lang_raw)
+        return voice, safe_speed, lang
+
     def synthesize_stream(
         self, text: str, config: TTSConfig
     ) -> Generator[TTSAudioChunk, None, None]:
@@ -95,11 +98,7 @@ class KokoroONNXEngine(BaseTTSEngine):
 
         self._ensure_model_loaded()
         sample_rate = 24000
-        safe_speed = max(0.5, min(config.speed, 2.0))
-
-        # Ánh xạ ngôn ngữ chuẩn cho kokoro (ví dụ: en-us, fr-fr, ja, zh...)
-        lang_raw = config.language.lower().split("-")[0]
-        lang = {"en": "en-us", "fr": "fr-fr"}.get(lang_raw, lang_raw)
+        voice, safe_speed, lang = self._prepare_params(config)
 
         chunk_queue = queue.Queue()
 
@@ -108,7 +107,7 @@ class KokoroONNXEngine(BaseTTSEngine):
                 try:
                     async_stream = self._kokoro.create_stream(
                         text=text_clean,
-                        voice=self._resolve_voice_id(config.voice_id),
+                        voice=voice,
                         speed=safe_speed,
                         lang=lang
                     )
@@ -150,14 +149,11 @@ class KokoroONNXEngine(BaseTTSEngine):
             return np.array([], dtype=np.float32), 24000
 
         self._ensure_model_loaded()
-        safe_speed = max(0.5, min(config.speed, 2.0))
-        lang = config.language.lower()
-        if lang == "en":
-            lang = "en-us"
+        voice, safe_speed, lang = self._prepare_params(config)
 
         samples, sr = self._kokoro.create(
             text=text_clean,
-            voice=config.voice_id,
+            voice=voice,
             speed=safe_speed,
             lang=lang
         )

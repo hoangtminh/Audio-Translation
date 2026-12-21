@@ -7,10 +7,14 @@ triệt tiêu hoàn toàn lỗi lặp từ vô tận khi môi trường có ti�
 import time
 import logging
 from pathlib import Path
-from typing import Optional, Union
+from typing import Union
 import numpy as np
 
-from src.m4_asr.base_engine import BaseASREngine, ASRResult
+from src.m4_asr.base_engine import (
+    BaseASREngine,
+    ASRResult,
+    build_word_timings_from_tokens,
+)
 
 
 class SherpaZipformerEngine(BaseASREngine):
@@ -32,30 +36,24 @@ class SherpaZipformerEngine(BaseASREngine):
     def is_available(self) -> bool:
         return self._is_ready and self.recognizer is not None
 
+    def _find_onnx(self, prefix: str, prefer_int8: bool = True) -> Path:
+        preferred = self.model_dir / f"{prefix}{'.int8' if prefer_int8 else ''}.onnx"
+        if preferred.is_file():
+            return preferred
+        all_files = sorted(self.model_dir.glob(f"{prefix}*.onnx"))
+        if prefer_int8:
+            candidates = [p for p in all_files if ".int8." in p.name] or all_files
+        else:
+            candidates = [p for p in all_files if ".int8." not in p.name] or all_files
+        return candidates[0] if candidates else preferred
+
     def _init_engine(self):
         try:
             import sherpa_onnx
 
-            encoder = self.model_dir / "encoder.int8.onnx"
-            if not encoder.is_file():
-                candidates = sorted(self.model_dir.glob("encoder*.int8.onnx")) or sorted(self.model_dir.glob("encoder*.onnx"))
-                if candidates:
-                    encoder = candidates[0]
-
-            decoder = self.model_dir / "decoder.onnx"
-            if not decoder.is_file():
-                all_dec = sorted(self.model_dir.glob("decoder*.onnx"))
-                non_int8 = [p for p in all_dec if ".int8." not in p.name]
-                candidates = non_int8 or all_dec
-                if candidates:
-                    decoder = candidates[0]
-
-            joiner = self.model_dir / "joiner.int8.onnx"
-            if not joiner.is_file():
-                candidates = sorted(self.model_dir.glob("joiner*.int8.onnx")) or sorted(self.model_dir.glob("joiner*.onnx"))
-                if candidates:
-                    joiner = candidates[0]
-
+            encoder = self._find_onnx("encoder", prefer_int8=True)
+            decoder = self._find_onnx("decoder", prefer_int8=False)
+            joiner = self._find_onnx("joiner", prefer_int8=True)
             tokens = self.model_dir / "tokens.txt"
 
             if not (encoder.is_file() and decoder.is_file() and joiner.is_file() and tokens.is_file()):
@@ -83,30 +81,26 @@ class SherpaZipformerEngine(BaseASREngine):
         self,
         audio_data: np.ndarray,
         sample_rate: int = 16000,
-        language: str = "vi"
+        language: str = "vi",
+        word_timestamps: bool = False,
     ) -> ASRResult:
         start_time = time.perf_counter()
         if len(audio_data) == 0 or not self.is_available:
-            return ASRResult(
-                text="",
-                language=language,
-                duration_sec=0.0,
-                latency_ms=0.0,
-                engine_name=self.name
-            )
+            return self._empty_result(self.language)
 
-        duration_sec = len(audio_data) / sample_rate
+        samples, duration_sec = self._prepare_audio(audio_data, sample_rate)
 
-        # Đảm bảo mảng float32 contiguous 1D
-        samples = np.ascontiguousarray(audio_data, dtype=np.float32)
-        if samples.ndim > 1:
-            samples = samples[:, 0]
-
+        words = ()
         try:
             stream = self.recognizer.create_stream()
             stream.accept_waveform(sample_rate, samples)
             self.recognizer.decode_stream(stream)
             text = stream.result.text.strip()
+            words = build_word_timings_from_tokens(
+                getattr(stream.result, "tokens", None),
+                getattr(stream.result, "timestamps", None),
+                duration_sec,
+            )
         except Exception as e:
             logging.error(f"[SherpaZipformer] Lỗi khi giải mã âm thanh: {e}")
             text = ""
@@ -118,5 +112,6 @@ class SherpaZipformerEngine(BaseASREngine):
             language=self.language,
             duration_sec=duration_sec,
             latency_ms=latency_ms,
-            engine_name=self.name
+            engine_name=self.name,
+            words=words,
         )

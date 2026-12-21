@@ -10,9 +10,8 @@ kèm fallback sang AutoTokenizer nếu model dùng tokenizer JSON.
 import importlib.util
 import os
 import logging
-import threading
 from typing import Optional, Callable, Dict
-from src.m5_mt.base_mt_engine import BaseMTEngine
+from src.m5_mt.base_mt_engine import _BaseCT2Seq2SeqEngine
 from src.core.paths import get_nllb_model_dir
 
 logger = logging.getLogger("NLLBEngine")
@@ -52,10 +51,14 @@ NLLB_LANG_MAP: Dict[str, str] = {
 }
 
 
-class NLLB200Engine(BaseMTEngine):
+class NLLB200Engine(_BaseCT2Seq2SeqEngine):
     """
     Adapter cho NLLB-200 CTranslate2 INT8 (~623MB, 200+ ngôn ngữ trực tiếp).
     """
+
+    LANG_MAP = NLLB_LANG_MAP
+    SP_FILENAMES = ("sentencepiece.bpe.model", "sentencepiece.model")
+    LOG_TAG = "NLLBEngine"
 
     def __init__(
         self,
@@ -65,15 +68,15 @@ class NLLB200Engine(BaseMTEngine):
         num_threads: int = 4,
         intra_threads: Optional[int] = None,
     ):
-        super().__init__(engine_name="NLLB-200 (INT8)", is_offline=True)
-        self.model_dir = str(model_dir) if model_dir else str(get_nllb_model_dir())
-        self.device = device
-        self.inter_threads = inter_threads
-        self.num_threads = intra_threads if intra_threads is not None else num_threads
-        self.translator = None
-        self.sp = None
+        super().__init__(
+            engine_name="NLLB-200 (INT8)",
+            default_dir_fn=get_nllb_model_dir,
+            model_dir=model_dir,
+            device=device,
+            inter_threads=inter_threads,
+            num_threads=intra_threads if intra_threads is not None else num_threads,
+        )
         self.tokenizer = None
-        self._lock = threading.Lock()
         self._load_attempted = False
 
     def reload(self):
@@ -85,44 +88,31 @@ class NLLB200Engine(BaseMTEngine):
             self.tokenizer = None
             self._load_attempted = False
 
+    def _is_loaded(self) -> bool:
+        return self.translator is not None and (self.sp is not None or self.tokenizer is not None)
+
     def _has_model_files(self) -> bool:
-        model_file = os.path.join(self.model_dir, "model.bin")
-        if not os.path.isfile(model_file):
-            return False
-        if importlib.util.find_spec("ctranslate2") is None:
-            return False
-        return True
+        return (
+            os.path.isfile(os.path.join(self.model_dir, "model.bin"))
+            and importlib.util.find_spec("ctranslate2") is not None
+        )
 
     def _load_if_exists(self):
         """Khởi tạo mô hình nếu thư mục đã chứa model.bin (chỉ nạp khi cần)."""
-        if self.translator is not None and (self.sp is not None or self.tokenizer is not None):
+        if self._is_loaded():
             return
-        model_file = os.path.join(self.model_dir, "model.bin")
-        if not os.path.isfile(model_file):
+        if not os.path.isfile(os.path.join(self.model_dir, "model.bin")):
+            return
+        if self._find_sp_file() is not None:
+            super()._load_if_exists()
             return
 
         try:
             import ctranslate2
+            import transformers
 
-            logger.info(f"[NLLB-200] Đang nạp mô hình từ {self.model_dir}...")
-            sp_path = None
-            for sp_name in ("sentencepiece.bpe.model", "sentencepiece.model"):
-                cand = os.path.join(self.model_dir, sp_name)
-                if os.path.isfile(cand):
-                    sp_path = cand
-                    break
-
-            if sp_path is not None:
-                import sentencepiece as spm
-                sp = spm.SentencePieceProcessor()
-                sp.load(sp_path)
-                self.sp = sp
-            else:
-                import transformers
-                self.tokenizer = transformers.AutoTokenizer.from_pretrained(
-                    "facebook/nllb-200-distilled-600M"
-                )
-
+            logger.info(f"[NLLB-200] Đang nạp mô hình (AutoTokenizer) từ {self.model_dir}...")
+            self.tokenizer = transformers.AutoTokenizer.from_pretrained("facebook/nllb-200-distilled-600M")
             self.translator = ctranslate2.Translator(
                 self.model_dir,
                 device=self.device,
@@ -137,18 +127,9 @@ class NLLB200Engine(BaseMTEngine):
             self.sp = None
             self.tokenizer = None
 
-    def is_available(self, src_lang: str, tgt_lang: str) -> bool:
-        """Kiểm tra mô hình đã sẵn sàng trên đĩa/RAM và cả 2 mã ngôn ngữ đều có trong NLLB."""
-        ready = (self.translator is not None and (self.sp is not None or self.tokenizer is not None)) or self._has_model_files()
-        if not ready:
-            return False
-
-        s = src_lang.lower().split("-")[0]
-        t = tgt_lang.lower().split("-")[0]
-        return (s in NLLB_LANG_MAP) and (t in NLLB_LANG_MAP)
-
     def ensure_model_downloaded(self, progress_callback: Optional[Callable[[str], None]] = None) -> bool:
         """Tải mô hình NLLB-200 CTranslate2 INT8 (~623MB) từ Hugging Face Hub nếu chưa có."""
+        emit = progress_callback or (lambda _: None)
         if os.path.isfile(os.path.join(self.model_dir, "model.bin")):
             if self.translator is None:
                 self._load_if_exists()
@@ -156,28 +137,22 @@ class NLLB200Engine(BaseMTEngine):
 
         with self._lock:
             try:
-                if progress_callback:
-                    progress_callback("Đang kết nối Hugging Face Hub để tải NLLB-200 INT8 (~623MB)...")
-
+                emit("Đang kết nối Hugging Face Hub để tải NLLB-200 INT8 (~623MB)...")
                 from huggingface_hub import snapshot_download
                 os.makedirs(self.model_dir, exist_ok=True)
                 snapshot_download(
                     repo_id="mijuanlo/nllb-200-distilled-600M-ct2-int8",
                     local_dir=self.model_dir,
                 )
-                if progress_callback:
-                    progress_callback("Tải xong checkpoint NLLB-200. Đang nạp mô hình vào bộ nhớ...")
-
+                emit("Tải xong checkpoint NLLB-200. Đang nạp mô hình vào bộ nhớ...")
                 self._load_if_exists()
                 if self.translator is not None:
-                    if progress_callback:
-                        progress_callback("Mô hình NLLB-200 đã sẵn sàng hoạt động ngoại tuyến.")
+                    emit("Mô hình NLLB-200 đã sẵn sàng hoạt động ngoại tuyến.")
                     return True
                 return False
             except Exception as e:
                 err = f"Lỗi tải NLLB-200: {e}"
-                if progress_callback:
-                    progress_callback(err)
+                emit(err)
                 logger.error(err)
                 return False
 
@@ -191,50 +166,32 @@ class NLLB200Engine(BaseMTEngine):
         clean_text = text.strip()
         if not clean_text:
             return ""
-
         if not self.is_available(src_lang, tgt_lang):
             raise RuntimeError(f"NLLB-200 chưa nạp mô hình hoặc chưa hỗ trợ cặp {src_lang}->{tgt_lang}.")
 
-        s = src_lang.lower().split("-")[0]
-        t = tgt_lang.lower().split("-")[0]
-        src_nllb = NLLB_LANG_MAP[s]
-        tgt_nllb = NLLB_LANG_MAP[t]
-
-        query_text = clean_text
+        src_nllb = NLLB_LANG_MAP[self.normalize_lang(src_lang)]
+        tgt_nllb = NLLB_LANG_MAP[self.normalize_lang(tgt_lang)]
 
         with self._lock:
             self._load_if_exists()
-            if self.translator is None or (self.sp is None and self.tokenizer is None):
+            if not self._is_loaded():
                 raise RuntimeError(f"NLLB-200 không thể nạp mô hình từ {self.model_dir}.")
 
             if self.sp is not None:
-                tokens = self.sp.encode(query_text, out_type=str)
-                source_tokens = [src_nllb] + tokens + ["</s>"]
-                results = self.translator.translate_batch(
-                    [source_tokens],
-                    target_prefix=[[tgt_nllb]],
-                    beam_size=1,
-                    max_decoding_length=256,
-                )
-                output_tokens = results[0].hypotheses[0]
-                if output_tokens and output_tokens[0] == tgt_nllb:
-                    output_tokens = output_tokens[1:]
-                translated_text = self.sp.decode(output_tokens)
-            else:
-                self.tokenizer.src_lang = src_nllb
-                source_tokens = self.tokenizer.convert_ids_to_tokens(self.tokenizer.encode(query_text))
-                results = self.translator.translate_batch(
-                    [source_tokens],
-                    target_prefix=[[tgt_nllb]],
-                    beam_size=1,
-                    max_decoding_length=256,
-                )
-                output_tokens = results[0].hypotheses[0][1:]
-                translated_text = self.tokenizer.decode(
-                    self.tokenizer.convert_tokens_to_ids(output_tokens)
-                )
+                return self._translate_sp(clean_text, src_nllb, tgt_nllb)
 
-        return translated_text.strip()
+            self.tokenizer.src_lang = src_nllb
+            source_tokens = self.tokenizer.convert_ids_to_tokens(self.tokenizer.encode(clean_text))
+            results = self.translator.translate_batch(
+                [source_tokens],
+                target_prefix=[[tgt_nllb]],
+                beam_size=1,
+                max_decoding_length=256,
+            )
+            output_tokens = results[0].hypotheses[0][1:]
+            return self.tokenizer.decode(
+                self.tokenizer.convert_tokens_to_ids(output_tokens)
+            ).strip()
 
 
 NLLBCTranslate2Engine = NLLB200Engine
