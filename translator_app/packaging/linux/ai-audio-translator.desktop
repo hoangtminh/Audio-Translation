@@ -2,7 +2,7 @@
 Name=AI Audio Translator
 Comment=Real-time Speech Translation to Virtual Microphone (PipeWire / Whisper)
 Exec=/opt/ai-audio-translator/ai-audio-translator
-Icon=/opt/ai-audio-translator/assets/icons/app_logo.png
+Icon=ai-audio-translator
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Development;Utility;

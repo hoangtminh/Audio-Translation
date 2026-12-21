@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Script biên dịch ứng dụng Desktop PySide6 thành thư mục nhị phân độc lập (--onedir)
+# Script biên dịch ứng dụng Desktop PyQt6 thành thư mục nhị phân độc lập (--onedir)
 # SOICT / HUST - AI Audio Translator
 set -e
 
@@ -11,17 +11,22 @@ echo "  BIÊN DỊCH ỨNG DỤNG DESKTOP PYINSTALLER (--onedir)"
 echo "  Dự án AI Audio Translator - SOICT / HUST"
 echo "=========================================================="
 
-# Kiểm tra PyInstaller
-if ! command -v pyinstaller >/dev/null 2>&1; then
-    if [ -f ".venv/bin/pyinstaller" ]; then
-        PYINSTALLER_BIN=".venv/bin/pyinstaller"
+# Kiểm tra PyInstaller trong venv dự án trước rồi mới tới PATH
+if [ -f "../.venv/bin/pyinstaller" ]; then
+    PYINSTALLER_BIN="../.venv/bin/pyinstaller"
+elif [ -f ".venv/bin/pyinstaller" ]; then
+    PYINSTALLER_BIN=".venv/bin/pyinstaller"
+elif command -v pyinstaller >/dev/null 2>&1; then
+    PYINSTALLER_BIN="pyinstaller"
+else
+    echo "[!] Không tìm thấy lệnh pyinstaller. Đang cài đặt..."
+    if [ -f "../.venv/bin/pip" ]; then
+        ../.venv/bin/pip install "pyinstaller>=6.3.0"
+        PYINSTALLER_BIN="../.venv/bin/pyinstaller"
     else
-        echo "[!] Không tìm thấy lệnh pyinstaller. Đang cài đặt..."
-        pip install pyinstaller
+        pip install "pyinstaller>=6.3.0"
         PYINSTALLER_BIN="pyinstaller"
     fi
-else
-    PYINSTALLER_BIN="pyinstaller"
 fi
 
 echo "[*] Đang làm sạch thư mục build cũ..."

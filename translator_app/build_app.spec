@@ -31,6 +31,11 @@ try:
 except Exception:
     pass
 
+try:
+    binaries += collect_dynamic_libs('piper')
+except Exception:
+    pass
+
 # Thu thập tài nguyên tĩnh & mô hình offline theo profile đóng gói:
 # BUNDLE_PROFILE=minimal (mặc định): chỉ nhúng Core + Silero VAD + Việt/Anh (~450 MB),
 # các ngôn ngữ khác và model đa ngữ tải qua Modal trong app.
@@ -110,25 +115,63 @@ try:
 except Exception:
     pass
 
+try:
+    datas += collect_data_files('qframelesswindow')
+except Exception:
+    pass
+
+try:
+    datas += collect_data_files('piper')
+except Exception:
+    pass
+
+try:
+    datas += collect_data_files('kokoro_onnx')
+except Exception:
+    pass
+
+try:
+    datas += collect_data_files('minisbd')
+except Exception:
+    pass
+
+try:
+    datas += collect_data_files('certifi')
+except Exception:
+    pass
+
 a = Analysis(
     ['main.py'],
     pathex=['.'],
     binaries=binaries,
     datas=datas,
     hiddenimports=[
-        'PySide6.QtCore',
-        'PySide6.QtGui',
-        'PySide6.QtWidgets',
-        'PySide6.QtSvg',
+        'PyQt6',
+        'PyQt6.QtCore',
+        'PyQt6.QtGui',
+        'PyQt6.QtWidgets',
+        'PyQt6.QtSvg',
+        'PyQt6.sip',
         'qfluentwidgets',
+        'qframelesswindow',
         'sounddevice',
-        '_sounddevice_data',
+        'soundfile',
         'sherpa_onnx',
         'funasr_onnx',
         'onnxruntime',
         'ctranslate2',
         'faster_whisper',
+        'scipy',
         'scipy.signal',
+        'soxr',
+        'certifi',
+        'packaging',
+        'keyring',
+        'keyring.backends',
+        'keyring.backends.SecretService',
+        'secretstorage',
+        'jeepney',
+        'dotenv',
         'src',
         'src.core.paths',
         'src.core.config',
@@ -138,13 +181,28 @@ a = Analysis(
         'src.core.runtime_cache',
         'src.core.language_registry',
         'src.core.language_installer',
+        'src.core.system_audio_router',
         'src.m1_ui.controller',
         'src.m1_ui.main_window',
         'src.m1_ui.signals',
         'src.m1_ui.styles',
+        'src.m1_ui.components',
+        'src.m1_ui.components.header_bar',
+        'src.m1_ui.components.media_controls',
+        'src.m1_ui.components.mini_window',
+        'src.m1_ui.components.settings_panel',
+        'src.m1_ui.components.summary_panel',
+        'src.m1_ui.components.transcript_panel',
+        'src.m1_ui.components.footer_bar',
+        'src.m1_ui.components.waveform_widget',
         'src.m1_ui.dialogs',
+        'src.m1_ui.dialogs.app_settings_dialog',
+        'src.m1_ui.dialogs.cloud_config_dialog',
+        'src.m1_ui.dialogs.help_dialogs',
         'src.m1_ui.dialogs.language_manager_dialog',
         'src.m2_capture.audio_capture',
+        'src.m2_capture.audio_recorder',
+        'src.m2_capture.echo_guard',
         'src.m3_vad.vad',
         'src.m4_asr',
         'src.m4_asr.base_engine',
@@ -154,13 +212,18 @@ a = Analysis(
         'src.m4_asr.funasr_onnx_engine',
         'src.m4_asr.whisper_engine',
         'src.m4_asr.whisper_asr',
+        'src.m4_asr.streaming_segmenter',
         'src.m4_asr.text_postprocessor',
         'tokenizers',
         'argostranslate',
+        'minisbd',
         'sentencepiece',
+        'sacremoses',
         'deep_translator',
         'requests',
         'src.m5_mt',
+        'src.m5_mt.base_mt_engine',
+        'src.m5_mt.cache',
         'src.m5_mt.translator',
         'src.m5_mt.marian_ct2_engine',
         'src.m5_mt.bergamot_engine',
@@ -190,14 +253,25 @@ a = Analysis(
         'src.m6_tts.tts_engine',
         'src.m7_scheduler.playback_scheduler',
         'src.m8_virtual_mic.virtual_audio',
+        'src.m9_summary',
+        'src.m9_summary.gemini_summarizer',
     ],
     excludes=[
+        'PySide6',
+        'PySide6_Addons',
+        'PySide6_Essentials',
+        'PySide6_Pdf',
+        'PySide6_WebEngine',
+        'shiboken6',
         'torch',
         'torchaudio',
         'torchvision',
         'matplotlib',
         'tkinter',
         'notebook',
+        'pytest',
+        'IPython',
+        'tree_sitter',
     ],
     noarchive=False,
 )
@@ -212,7 +286,7 @@ exe = EXE(
     name='ai-audio-translator',
     debug=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     icon='assets/icons/app_logo.png' if os.path.exists('assets/icons/app_logo.png') else None,
 )
@@ -223,7 +297,7 @@ coll = COLLECT(
     a.zipfiles,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     name='ai-audio-translator',
 )
 

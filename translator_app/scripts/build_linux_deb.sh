@@ -39,7 +39,7 @@ Architecture: ${ARCH}
 Maintainer: SOICT-HUST <multimedia-ai@hust.edu.vn>
 Description: AI Audio Translator Desktop Application
  Real-time Speech Translation to PipeWire Virtual Microphone.
- Built with PySide6, PyQt-Fluent-Widgets and Faster-Whisper.
+ Built with PyQt6, PyQt6-Fluent-Widgets and Sherpa-ONNX / Faster-Whisper.
 EOF
 
 # 3. Sao chép postinst
