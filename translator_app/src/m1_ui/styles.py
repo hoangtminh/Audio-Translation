@@ -4,10 +4,10 @@ Supports dynamic asset resolution via src.core.paths (sys._MEIPASS aware).
 """
 
 import os
+from typing import Optional
 from src.core.paths import get_asset_path
 
 FONTS_DIR = get_asset_path("fonts")
-STYLES_DIR = get_asset_path("styles")
 _FONTS_INITIALIZED = False
 
 
@@ -48,19 +48,6 @@ def init_app_fonts() -> str:
                 QFontDatabase.addApplicationFont(os.path.join(FONTS_DIR, f))
     _FONTS_INITIALIZED = True
     return "Roboto"
-
-
-def load_custom_qss(theme_name: str = "dark") -> str:
-    """Nạp file QSS tương ứng từ assets/styles/ nếu có, hoặc trả về chuỗi dự phòng."""
-    qss_filename = f"{theme_name.lower()}_custom.qss"
-    qss_file = os.path.join(STYLES_DIR, qss_filename)
-    if os.path.isfile(qss_file):
-        try:
-            with open(qss_file, "r", encoding="utf-8") as f:
-                return f.read()
-        except Exception:
-            pass
-    return DARK_QSS if theme_name.lower() == "dark" else LIGHT_QSS
 
 
 THEME_PALETTE = {
@@ -106,433 +93,69 @@ THEME_PALETTE = {
     }
 }
 
-WAVE_THEME_COLORS = {
-    "dark": {
-        "bg": THEME_PALETTE["dark"]["osc_bg"],
-        "border": THEME_PALETTE["dark"]["border"],
-        "grid": THEME_PALETTE["dark"]["osc_grid"],
-        "idle": THEME_PALETTE["dark"]["osc_idle"],
-        "speaking": THEME_PALETTE["dark"]["osc_active"],
-        "listening": "#58a6ff",
-        "muted": "#ef4444"
-    },
-    "light": {
-        "bg": THEME_PALETTE["light"]["osc_bg"],
-        "border": THEME_PALETTE["light"]["border"],
-        "grid": THEME_PALETTE["light"]["osc_grid"],
-        "idle": THEME_PALETTE["light"]["osc_idle"],
-        "speaking": THEME_PALETTE["light"]["osc_active"],
-        "listening": "#0284c7",
-        "muted": "#cf222e"
-    }
-}
-
-DARK_QSS = """
-QMainWindow {
-    background-color: #0d1117;
-    color: #f0f6fc;
-}
-QWidget {
-    font-family: "Roboto", sans-serif;
-    color: #f0f6fc;
-}
-QMenuBar {
-    background-color: #161b22;
-    color: #c9d1d9;
-    border-bottom: 1px solid #30363d;
-    font-size: 11px;
-    padding: 2px 6px;
-}
-QMenuBar::item {
-    background: transparent;
-    padding: 4px 10px;
-    border-radius: 4px;
-}
-QMenuBar::item:selected {
-    background-color: #21262d;
-    color: #58a6ff;
-}
-QMenu {
-    background-color: #161b22;
-    color: #f0f6fc;
-    border: 1px solid #30363d;
-    border-radius: 6px;
-    padding: 4px;
-}
-QMenu::item {
-    padding: 5px 22px;
-    border-radius: 4px;
-    font-size: 11px;
-}
-QMenu::item:selected {
-    background-color: #1f6feb;
-    color: #ffffff;
-}
-QMenu::separator {
-    height: 1px;
-    background-color: #30363d;
-    margin: 4px 6px;
-}
-QScrollArea {
-    border: none;
-    background: transparent;
-}
-QScrollBar:vertical {
-    border: none;
-    background: #0d1117;
-    width: 6px;
-    margin: 0px;
-    border-radius: 3px;
-}
-QScrollBar::handle:vertical {
-    background: #30363d;
-    min-height: 20px;
-    border-radius: 3px;
-}
-QScrollBar::handle:vertical:hover {
-    background: #484f58;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0px;
-}
-QFrame.card-panel {
-    background-color: #161b22;
-    border: 1px solid #30363d;
-    border-radius: 8px;
-}
-QPushButton {
-    background-color: #21262d;
-    border: 1px solid #30363d;
-    color: #f0f6fc;
-    border-radius: 6px;
-    padding: 6px 10px;
-    font-size: 12px;
-    font-weight: 500;
-}
-QPushButton:hover {
-    background-color: #30363d;
-    border-color: #484f58;
-}
-QPushButton:pressed {
-    background-color: #161b22;
-}
-QPushButton#btn-primary {
-    background-color: #238636;
-    border-color: #2ea043;
-    color: #ffffff;
-    font-weight: 600;
-}
-QPushButton#btn-primary:hover {
-    background-color: #2ea043;
-}
-QPushButton#btn-blue {
-    background-color: #1f6feb;
-    border-color: #388bfd;
-    color: #ffffff;
-    font-weight: 600;
-}
-QPushButton#btn-blue:hover {
-    background-color: #388bfd;
-}
-QPushButton#btn-danger {
-    background-color: #da3633;
-    border-color: #f85149;
-    color: #ffffff;
-    font-weight: 600;
-}
-QPushButton#btn-danger:hover {
-    background-color: #f85149;
-}
-QPushButton#btn-sm {
-    padding: 2px 7px;
-    font-size: 11px;
-    background-color: #21262d;
-    border: 1px solid #30363d;
-}
-QPushButton#btn-theme {
-    background-color: #21262d;
-    border: 1px solid #30363d;
-    color: #f0f6fc;
-    font-size: 11px;
-    padding: 4px 8px;
-    border-radius: 4px;
-}
-QComboBox {
-    background-color: #090d13;
-    border: 1px solid #30363d;
-    border-radius: 6px;
-    padding: 5px 8px;
-    color: #f0f6fc;
-    font-size: 11.5px;
-}
-QComboBox:hover {
-    border-color: #484f58;
-}
-QComboBox:focus {
-    border-color: #1f6feb;
-}
-QComboBox QAbstractItemView {
-    background-color: #161b22;
-    color: #f0f6fc;
-    selection-background-color: #1f6feb;
-    border: 1px solid #30363d;
-    padding: 4px;
-}
-QTextEdit {
-    background-color: #090d13;
-    border: 1px solid #30363d;
-    border-radius: 6px;
-    color: #f0f6fc;
-    font-size: 12px;
-    line-height: 1.4;
-    padding: 6px 8px;
-}
-QTextEdit:focus {
-    border-color: #1f6feb;
-}
-QSlider::groove:horizontal {
-    height: 4px;
-    background: #30363d;
-    border-radius: 2px;
-}
-QSlider::sub-page:horizontal {
-    background: #1f6feb;
-    border-radius: 2px;
-}
-QSlider::handle:horizontal {
-    background: #58a6ff;
-    width: 14px;
-    height: 14px;
-    margin: -5px 0;
-    border-radius: 7px;
-}
-QSlider::handle:horizontal:hover {
-    background: #79c0ff;
-}
-"""
-
-LIGHT_QSS = """
-QMainWindow {
-    background-color: #eef4fb;
-    color: #1e3a5f;
-}
-QWidget {
-    font-family: "Roboto", sans-serif;
-    color: #1e3a5f;
-}
-QMenuBar {
-    background-color: #f8fbff;
-    color: #1e3a5f;
-    border-bottom: 1px solid #cbd9ea;
-    font-size: 11px;
-    padding: 2px 6px;
-}
-QMenuBar::item {
-    background: transparent;
-    padding: 4px 10px;
-    border-radius: 4px;
-}
-QMenuBar::item:selected {
-    background-color: #e6eff8;
-    color: #0369a1;
-}
-QMenu {
-    background-color: #ffffff;
-    color: #1e3a5f;
-    border: 1px solid #cbd9ea;
-    border-radius: 6px;
-    padding: 4px;
-}
-QMenu::item {
-    padding: 5px 22px;
-    border-radius: 4px;
-    font-size: 11px;
-}
-QMenu::item:selected {
-    background-color: #0369a1;
-    color: #ffffff;
-}
-QMenu::separator {
-    height: 1px;
-    background-color: #cbd9ea;
-    margin: 4px 6px;
-}
-QScrollArea {
-    border: none;
-    background: transparent;
-}
-QScrollBar:vertical {
-    border: none;
-    background: #eef3f9;
-    width: 8px;
-    margin: 2px 1px;
-    border-radius: 4px;
-}
-QScrollBar::handle:vertical {
-    background: #c2d2e4;
-    min-height: 24px;
-    border-radius: 4px;
-}
-QScrollBar::handle:vertical:hover {
-    background: #1e40af;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0px;
-    background: none;
-    border: none;
-}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
-    background: none;
-}
-QFrame.card-panel {
-    background-color: #ffffff;
-    border: 1px solid #cbd9ea;
-    border-radius: 8px;
-}
-QPushButton {
-    background-color: #f8fbff;
-    border: 1px solid #cbd9ea;
-    color: #1e3a5f;
-    border-radius: 6px;
-    padding: 6px 10px;
-    font-size: 12px;
-    font-weight: 500;
-}
-QPushButton:hover {
-    background-color: #e6eff8;
-    border-color: #9db6d3;
-}
-QPushButton:pressed {
-    background-color: #dbe7f3;
-}
-QPushButton#btn-primary {
-    background-color: #1f883d;
-    border-color: #1a7f37;
-    color: #ffffff;
-    font-weight: 600;
-}
-QPushButton#btn-primary:hover {
-    background-color: #1a7f37;
-}
-QPushButton#btn-blue {
-    background-color: #0369a1;
-    border-color: #075985;
-    color: #ffffff;
-    font-weight: 600;
-}
-QPushButton#btn-blue:hover {
-    background-color: #075985;
-}
-QPushButton#btn-danger {
-    background-color: #cf222e;
-    border-color: #a40e26;
-    color: #ffffff;
-    font-weight: 600;
-}
-QPushButton#btn-danger:hover {
-    background-color: #a40e26;
-}
-QPushButton#btn-sm {
-    padding: 2px 7px;
-    font-size: 11px;
-    background-color: #f8fbff;
-    border: 1px solid #cbd9ea;
-}
-QPushButton#btn-theme {
-    background-color: #ffffff;
-    border: 1px solid #cbd9ea;
-    color: #1e3a5f;
-    font-size: 11px;
-    padding: 4px 8px;
-    border-radius: 4px;
-}
-QComboBox {
-    background-color: #f8fbff;
-    border: 1px solid #cbd9ea;
-    border-radius: 6px;
-    padding: 5px 8px;
-    color: #1e3a5f;
-    font-size: 11.5px;
-}
-QComboBox:hover {
-    border-color: #9db6d3;
-}
-QComboBox:focus {
-    border-color: #0369a1;
-}
-QComboBox QAbstractItemView {
-    background-color: #ffffff;
-    color: #1e3a5f;
-    selection-background-color: #0369a1;
-    border: 1px solid #cbd9ea;
-    padding: 4px;
-}
-QTextEdit {
-    background-color: #ffffff;
-    border: 1px solid #cbd9ea;
-    border-radius: 6px;
-    color: #1e3a5f;
-    font-size: 12px;
-    line-height: 1.4;
-    padding: 6px 8px;
-}
-QTextEdit:focus {
-    border-color: #0369a1;
-}
-QSlider::groove:horizontal {
-    height: 4px;
-    background: #cbd9ea;
-    border-radius: 2px;
-}
-QSlider::sub-page:horizontal {
-    background: #0369a1;
-    border-radius: 2px;
-}
-QSlider::handle:horizontal {
-    background: #0369a1;
-    width: 14px;
-    height: 14px;
-    margin: -5px 0;
-    border-radius: 7px;
-}
-QSlider::handle:horizontal:hover {
-    background: #1e40af;
-}
-"""
-
-
 def get_theme_palette(theme_name: str) -> dict:
     """Trả về bảng màu chuẩn THEME_PALETTE theo theme ('dark' hoặc 'light')."""
     return THEME_PALETTE.get(theme_name.lower(), THEME_PALETTE["dark"])
 
 
-def get_main_window_qss(theme_name: str) -> str:
-    """Trả về style tối giản cho QMainWindow & QMenuBar."""
+def get_tab_widget_qss(theme_name: str, pane_bg_key: str = "card_bg", pad: int = 10) -> str:
+    """Style chuẩn đồng nhất cho QTabWidget trong các hộp thoại (CloudConfig, LanguageManager)."""
     pal = get_theme_palette(theme_name)
+    is_dark = theme_name.lower() == "dark"
+    tab_sel_bg = "rgba(56, 189, 248, 0.15)" if is_dark else pal["badge_bg"]
+    tab_sel_fg = "#38bdf8" if is_dark else pal["badge_fg"]
+    tab_bg = "rgba(255, 255, 255, 0.04)" if is_dark else pal["card_inner_bg"]
+    pane_bg = "transparent" if pane_bg_key == "transparent" else pal.get(pane_bg_key, pal["card_bg"])
     return f"""
-        QMainWindow, QWidget {{
-            font-family: "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        QTabWidget::pane {{
+            border: 1px solid {pal['border']};
+            border-radius: 8px;
+            padding: {pad}px;
+            background: {pane_bg};
         }}
-        QMainWindow {{
-            background-color: {pal['window_bg']};
+        QTabBar::tab {{
+            padding: 8px 16px;
+            margin-right: 4px;
+            border-top-left-radius: 6px;
+            border-top-right-radius: 6px;
+            background: {tab_bg};
+            color: {pal['text_secondary']};
         }}
-        QMenuBar {{
-            background-color: {pal['menubar_bg']};
-            color: {pal['menubar_fg']};
-            border-bottom: 1px solid {pal['border']};
-            padding: 2px 8px;
-            font-size: 11.5px;
-        }}
-        QMenuBar::item {{
-            background: transparent;
-            padding: 4px 10px;
-            border-radius: 4px;
-        }}
-        QMenuBar::item:selected {{
-            background-color: {pal['card_bg']};
-            color: {pal['accent']};
+        QTabBar::tab:selected {{
+            background: {tab_sel_bg};
+            color: {tab_sel_fg};
+            font-weight: bold;
         }}
     """
+
+
+def format_duration_ms(val, fallback: str = "-- ms") -> str:
+    """Định dạng thời lượng: < 1s hiển thị ms, >= 1s hiển thị s."""
+    if not isinstance(val, (int, float)):
+        return fallback if val == "--" else str(val)
+    if val < 1.0:
+        return f"{val * 1000:.0f} ms"
+    return f"{val:.2f} s"
+
+
+def format_slow_warning(metrics: dict) -> Optional[str]:
+    """Tạo chuỗi cảnh báo xử lý chậm thống nhất từ metrics độ trễ."""
+    asr_d = float(metrics.get("asr_duration") or 0.0)
+    mt_d = float(metrics.get("trans_duration") or 0.0)
+    tts_d = float(metrics.get("tts_duration") or 0.0)
+    e2e_d = float(metrics.get("latency_e2e") or 0.0)
+    slow_parts = []
+    if asr_d >= 1.5:
+        slow_parts.append(f"ASR {asr_d:.2f}s")
+    if mt_d >= 1.5:
+        slow_parts.append(f"Dịch {mt_d:.2f}s")
+    if tts_d >= 2.5:
+        slow_parts.append(f"TTS {tts_d:.2f}s")
+    if slow_parts:
+        return f"Xử lý chậm ({', '.join(slow_parts)})"
+    if e2e_d >= 3.0:
+        return f"Xử lý chậm ({e2e_d:.2f}s)"
+    return None
 
 
 LANGUAGE_BADGE_MAP = {
@@ -812,5 +435,102 @@ def apply_fluent_theme_overrides(root, theme_name: str, skip_widgets: tuple = ()
             w.setIndicatorColor(QColor(pal_light["accent"]), QColor(pal_dark["accent"]))
         elif isinstance(w, NavigationPanel):
             _bind_once(w, light_nav_qss, "")
+
+
+def get_tooltip_qss(theme_name: str) -> str:
+    """Trả về QSS chuẩn cho QToolTip đồng bộ với theme Sáng/Tối."""
+    pal = get_theme_palette(theme_name)
+    return f"""
+        QToolTip {{
+            background-color: {pal['card_bg']};
+            color: {pal['text_primary']};
+            border: 1px solid {pal['border']};
+            border-radius: 6px;
+            padding: 5px 8px;
+            font-size: 12px;
+        }}
+    """
+
+
+def install_fluent_tooltips(root, show_delay: int = 250):
+    """
+    Gắn ToolTipFilter chuẩn PyQt6-Fluent-Widgets và WA_AlwaysShowToolTips cho toàn bộ nút/điều khiển
+    để tooltip luôn hiển thị nhanh, rõ khi hover (kể cả khi cửa sổ không focus hoặc ở mini mode).
+    """
+    if root is None:
+        return
+    try:
+        from PyQt6.QtWidgets import QWidget, QAbstractButton, QLabel
+        from PyQt6.QtCore import Qt
+        from qfluentwidgets import (
+            ToolTipFilter, ToolTipPosition,
+            ComboBox, SwitchButton, CheckBox, InfoBadge,
+        )
+        from qfluentwidgets.components.navigation import NavigationWidget
+    except ImportError:
+        try:
+            from PySide6.QtWidgets import QWidget, QAbstractButton, QLabel
+            from PySide6.QtCore import Qt
+            from qfluentwidgets import (
+                ToolTipFilter, ToolTipPosition,
+                ComboBox, SwitchButton, CheckBox, InfoBadge,
+            )
+            from qfluentwidgets.components.navigation import NavigationWidget
+        except ImportError:
+            return
+
+    wa_always = getattr(Qt.WidgetAttribute, "WA_AlwaysShowToolTips", getattr(Qt, "WA_AlwaysShowToolTips", None))
+    if wa_always is not None:
+        root.setAttribute(wa_always, True)
+
+    def _bind_filter(widget, pos):
+        if bool(widget.property("_hidden_stub")):
+            return
+        if wa_always is not None:
+            widget.setAttribute(wa_always, True)
+        existing = [f for f in widget.findChildren(ToolTipFilter) if f.parent() is widget]
+        if existing:
+            for flt in existing:
+                flt.setToolTipDelay(show_delay)
+                flt.position = pos
+            return
+        if not widget.property("_fluent_tooltip_bound"):
+            widget.setProperty("_fluent_tooltip_bound", True)
+            widget.installEventFilter(ToolTipFilter(widget, showDelay=show_delay, position=pos))
+
+    title_bar = getattr(root, "titleBar", None)
+    title_buttons = set()
+    if title_bar is not None:
+        for attr in ("minBtn", "maxBtn", "closeBtn"):
+            btn = getattr(title_bar, attr, None)
+            if btn is not None:
+                title_buttons.add(btn)
+
+    top_settings = getattr(root, "settings_panel", None)
+    interactive_types = (QAbstractButton, ComboBox, SwitchButton, CheckBox, InfoBadge)
+
+    for w in [root] + list(root.findChildren(QWidget)):
+        if bool(w.property("_hidden_stub")):
+            continue
+        if wa_always is not None and w.toolTip():
+            w.setAttribute(wa_always, True)
+
+        if isinstance(w, NavigationWidget):
+            _bind_filter(w, ToolTipPosition.RIGHT)
+            continue
+
+        is_dynamic = bool(w.property("_dynamic_tooltip")) or type(w).__name__ == "TelemetryFooter"
+        has_own_tip = bool(w.toolTip())
+        is_leaf_tip_label = isinstance(w, QLabel) and (is_dynamic or (has_own_tip and not w.findChildren(QAbstractButton)))
+        is_interactive = isinstance(w, interactive_types) and (has_own_tip or is_dynamic)
+
+        if not (is_interactive or is_leaf_tip_label):
+            continue
+
+        if w in title_buttons or (top_settings is not None and top_settings.isAncestorOf(w)):
+            pos = ToolTipPosition.BOTTOM
+        else:
+            pos = ToolTipPosition.TOP
+        _bind_filter(w, pos)
 
 

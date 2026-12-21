@@ -4,24 +4,24 @@ Component hiển thị bản tóm tắt hội thoại định kỳ (Gemini AI) c
 
 try:
     from PyQt6.QtWidgets import (
-        QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit, QFrame, QApplication
+        QVBoxLayout, QHBoxLayout, QLabel, QApplication
     )
     from PyQt6.QtCore import Qt, pyqtSignal as Signal
     from PyQt6.QtGui import QFont
     from qfluentwidgets import (
-        CardWidget, StrongBodyLabel, TransparentToolButton, SwitchButton,
+        CardWidget, StrongBodyLabel, TransparentToolButton, SwitchButton, TextEdit,
         FluentIcon as FIF, InfoBar, InfoBarPosition
     )
     PYQT6_AVAILABLE = True
 except ImportError:
     try:
         from PySide6.QtWidgets import (
-            QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit, QFrame, QApplication
+            QVBoxLayout, QHBoxLayout, QLabel, QApplication
         )
         from PySide6.QtCore import Qt, Signal
         from PySide6.QtGui import QFont
         from qfluentwidgets import (
-            CardWidget, StrongBodyLabel, TransparentToolButton, SwitchButton,
+            CardWidget, StrongBodyLabel, TransparentToolButton, SwitchButton, TextEdit,
             FluentIcon as FIF, InfoBar, InfoBarPosition
         )
         PYQT6_AVAILABLE = True
@@ -41,9 +41,11 @@ if PYQT6_AVAILABLE:
         def __init__(self, parent=None):
             super().__init__(parent)
             self.current_theme = "dark"
-            self._collapsed = False
+            self._collapsed = True
             self._summary_text = ""
+            self._last_state_type = "idle"
             self._init_ui()
+            self.set_collapsed(True)
             self.set_theme("dark")
 
         def _init_ui(self):
@@ -88,17 +90,17 @@ if PYQT6_AVAILABLE:
             self.btn_copy.clicked.connect(self.copy_summary)
             hdr.addWidget(self.btn_copy)
 
-            self.btn_toggle = TransparentToolButton(FIF.CHEVRON_DOWN_MED, self)
+            self.btn_toggle = TransparentToolButton(FIF.CHEVRON_RIGHT, self)
             self.btn_toggle.setFixedSize(26, 26)
-            self.btn_toggle.setToolTip("Thu gọn / Mở rộng khung tóm tắt")
+            self.btn_toggle.setToolTip("Mở rộng khung tóm tắt")
+            self.btn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
             self.btn_toggle.clicked.connect(self._toggle_collapse)
             hdr.addWidget(self.btn_toggle)
 
             root.addLayout(hdr)
 
-            self.txt_summary = QTextEdit(self)
+            self.txt_summary = TextEdit(self)
             self.txt_summary.setReadOnly(True)
-            self.txt_summary.setFrameShape(QFrame.Shape.NoFrame if hasattr(QFrame, "Shape") else QFrame.NoFrame)
             self.txt_summary.setMinimumHeight(68)
             self.txt_summary.setMaximumHeight(115)
             self.txt_summary.setPlaceholderText(
@@ -122,10 +124,16 @@ if PYQT6_AVAILABLE:
             elif self.lbl_status.text() == "Đã tắt tự động tóm tắt":
                 self.set_status("Chờ câu thoại...", "idle")
 
-        def _toggle_collapse(self):
-            self._collapsed = not self._collapsed
+        def set_collapsed(self, collapsed: bool):
+            """Thu gọn hoặc mở rộng phần nội dung tóm tắt Gemini trên giao diện."""
+            self._collapsed = bool(collapsed)
             self.txt_summary.setVisible(not self._collapsed)
             self.btn_toggle.setIcon(FIF.CHEVRON_RIGHT if self._collapsed else FIF.CHEVRON_DOWN_MED)
+            self.btn_toggle.setToolTip("Mở rộng khung tóm tắt" if self._collapsed else "Thu gọn khung tóm tắt")
+            self.updateGeometry()
+
+        def _toggle_collapse(self):
+            self.set_collapsed(not self._collapsed)
 
         def set_summary(self, text: str, meta: dict = None):
             self._summary_text = (text or "").strip()
@@ -138,6 +146,7 @@ if PYQT6_AVAILABLE:
             return self._summary_text
 
         def set_status(self, text: str, state_type: str = "idle"):
+            self._last_state_type = state_type
             self.lbl_status.setText(text)
             pal = get_theme_palette(self.current_theme)
             color_map = {
@@ -178,11 +187,11 @@ if PYQT6_AVAILABLE:
             sb_qss = get_scrollbar_qss(self.current_theme)
             self.lbl_title.setStyleSheet(f"color: {pal['text_primary']}; background: transparent;")
             self.txt_summary.setStyleSheet(
-                f"QTextEdit {{ background-color: {pal['card_inner_bg']}; color: {pal['text_primary']}; "
+                f"TextEdit {{ background-color: {pal['card_inner_bg']}; color: {pal['text_primary']}; "
                 f"border: 1px solid {pal['border']}; border-radius: 6px; padding: 6px 8px; }}"
                 + sb_qss
             )
-            self.set_status(self.lbl_status.text() or "Chờ câu thoại...", "idle")
+            self.set_status(self.lbl_status.text() or "Chờ câu thoại...", self._last_state_type)
 else:
     class SummaryPanel:
         pass

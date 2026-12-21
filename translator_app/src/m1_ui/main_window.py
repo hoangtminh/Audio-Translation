@@ -10,48 +10,50 @@ if PROJECT_ROOT not in sys.path:
 
 try:
     from PyQt6.QtWidgets import (
-        QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-        QFileDialog, QMessageBox, QSystemTrayIcon, QMenu
+        QApplication, QWidget, QVBoxLayout,
+        QFileDialog, QMessageBox, QSystemTrayIcon
     )
     from PyQt6.QtCore import Qt, QTimer, QEvent
-    from PyQt6.QtGui import QFont, QColor, QKeySequence, QShortcut, QIcon
+    from PyQt6.QtGui import QFont, QKeySequence, QShortcut, QIcon
     from qfluentwidgets import (
         FluentWindow, FluentIcon as FIF, NavigationItemPosition,
-        setTheme, Theme, setThemeColor, isDarkTheme,
-        InfoBar, InfoBarPosition
+        setTheme, Theme, setThemeColor,
+        InfoBar, InfoBarPosition, SystemTrayMenu, Action
     )
     PYQT6_AVAILABLE = True
-    PYSIDE_AVAILABLE = True
 except ImportError:
     try:
         from PySide6.QtWidgets import (
-            QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-            QFileDialog, QMessageBox, QSystemTrayIcon, QMenu
+            QApplication, QWidget, QVBoxLayout,
+            QFileDialog, QMessageBox, QSystemTrayIcon
         )
         from PySide6.QtCore import Qt, QTimer, QEvent
-        from PySide6.QtGui import QFont, QColor, QKeySequence, QShortcut, QIcon
+        from PySide6.QtGui import QFont, QKeySequence, QShortcut, QIcon
         from qfluentwidgets import (
             FluentWindow, FluentIcon as FIF, NavigationItemPosition,
-            setTheme, Theme, setThemeColor, isDarkTheme,
-            InfoBar, InfoBarPosition
+            setTheme, Theme, setThemeColor,
+            InfoBar, InfoBarPosition, SystemTrayMenu, Action
         )
         PYQT6_AVAILABLE = True
-        PYSIDE_AVAILABLE = True
     except ImportError:
         PYQT6_AVAILABLE = False
-        PYSIDE_AVAILABLE = False
 
 from src.m1_ui.controller import PipelineCoordinator
-from src.core.device_utils import query_pipewire_all_devices
+from src.m2_capture.audio_recorder import AudioRecorder
+from src.core.device_utils import extract_speaker_input_devices, query_pipewire_all_devices
 from src.core.runtime_cache import get_cache_section, set_cache_section
 
 from src.m1_ui.styles import (
+    format_slow_warning,
     get_theme_palette,
     init_app_fonts,
     get_scrollbar_qss,
+    get_tooltip_qss,
     apply_app_palette,
     apply_fluent_theme_overrides,
+    install_fluent_tooltips,
 )
+from src.m1_ui.components.media_controls import format_record_duration
 from src.m1_ui.signals import PipelineSignals
 from src.m1_ui.dialogs import (
     show_guide_dialog,
@@ -72,14 +74,6 @@ from src.m1_ui.components import (
 Qt_Horizontal = getattr(Qt.Orientation, "Horizontal", getattr(Qt, "Horizontal", None))
 
 
-def detect_audio_devices(retries: int = 3):
-    """
-    Dò tìm thiết bị microphone (M2) và output/mic ảo PipeWire (M8) thật trên hệ thống
-    bằng MỘT lệnh `wpctl status` dùng chung thay vì quét tách rời hai lần.
-    """
-    return query_pipewire_all_devices(retries=retries, delay=0.15)
-
-
 if PYQT6_AVAILABLE:
     class QtAudioTranslatorApp(FluentWindow):
         """Cửa sổ ứng dụng Desktop Fluent Window dạng Component-Based theo chuẩn Fluent Design."""
@@ -93,9 +87,11 @@ if PYQT6_AVAILABLE:
             self.current_theme = "dark"
             self.is_streaming = False
             self.is_paused = False
+            self.audio_record_state = "idle"
             self.is_muted = False
             self._is_mini_mode = False
             self._closing_app = False
+            self._cleaned_up = False
 
             self.setWindowTitle("AI Audio Translator - SOICT / HUST")
             self.resize(980, 660)
@@ -109,6 +105,33 @@ if PYQT6_AVAILABLE:
                 self.setWindowIcon(app_icon)
                 if hasattr(self, "titleBar") and hasattr(self.titleBar, "setIcon"):
                     self.titleBar.setIcon(app_icon)
+
+            # Đặt thanh tiêu đề phủ toàn bộ chiều ngang phía trên; thanh sidebar bắt đầu ngay dưới thanh tiêu đề
+            title_h = self.titleBar.height() if hasattr(self, "titleBar") and self.titleBar else 48
+            if hasattr(self, "hBoxLayout") and self.hBoxLayout:
+                self.hBoxLayout.setContentsMargins(0, title_h, 0, 0)
+            if hasattr(self, "widgetLayout") and self.widgetLayout:
+                self.widgetLayout.setContentsMargins(0, 0, 0, 0)
+            if hasattr(self, "titleBar") and self.titleBar:
+                wa_styled = getattr(Qt.WidgetAttribute, "WA_StyledBackground", getattr(Qt, "WA_StyledBackground", None))
+                if wa_styled is not None:
+                    self.titleBar.setAttribute(wa_styled, True)
+                self.titleBar.move(0, 0)
+                self.titleBar.resize(self.width(), title_h)
+                self.titleBar.raise_()
+                # Căn khoảng cách mép trái trước logo bằng khoảng cách mép trên/dưới thanh tiêu đề
+                icon_h = self.titleBar.iconLabel.height() if hasattr(self.titleBar, "iconLabel") and self.titleBar.iconLabel else 18
+                side_pad = max(8, (title_h - icon_h) // 2)
+                if hasattr(self.titleBar, "hBoxLayout") and self.titleBar.hBoxLayout:
+                    self.titleBar.hBoxLayout.setContentsMargins(side_pad, 0, 0, 0)
+                for _tb_attr, _tb_tip in (
+                    ("minBtn", "Thu nhỏ cửa sổ"),
+                    ("maxBtn", "Phóng to / Khôi phục kích thước"),
+                    ("closeBtn", "Đóng cửa sổ"),
+                ):
+                    _tb_btn = getattr(self.titleBar, _tb_attr, None)
+                    if _tb_btn is not None:
+                        _tb_btn.setToolTip(_tb_tip)
 
             # Ẩn nút Return & nút mở rộng Sidebar; giữ cố định chế độ chỉ hiển thị Icon (48px)
             if hasattr(self, "navigationInterface") and self.navigationInterface:
@@ -127,6 +150,8 @@ if PYQT6_AVAILABLE:
             self.signals.vad_signal.connect(self._on_coord_vad)
             self.signals.transcript_signal.connect(self._on_coord_transcript)
             self.signals.partial_transcript_signal.connect(self._on_coord_partial_transcript)
+            self.signals.live_asr_signal.connect(self._on_coord_live_asr)
+            self.signals.sentence_committed_signal.connect(self._on_coord_sentence_committed)
             self.signals.status_signal.connect(self._on_coord_status)
             self.signals.error_signal.connect(self._on_coord_error)
             self.signals.summary_signal.connect(self._on_coord_summary)
@@ -137,7 +162,12 @@ if PYQT6_AVAILABLE:
             self.summary_timer.setInterval(interval_sec * 1000)
             self.summary_timer.timeout.connect(self._on_summary_timer_tick)
 
+            self._record_timer = QTimer(self)
+            self._record_timer.setInterval(500)
+            self._record_timer.timeout.connect(self._on_record_timer_tick)
+
             self._init_components()
+            install_fluent_tooltips(self, show_delay=250)
             self._bind_signals()
             self._bind_coordinator()
             self.set_theme("dark")
@@ -150,10 +180,12 @@ if PYQT6_AVAILABLE:
             self._refresh_devices(use_cache_first=True)
             self._sync_voices()
 
-            # Khi vừa mở app (chưa bật thu âm để dịch), luôn truyền âm thanh gốc M2 -> M8
+            # Khi vừa mở app (chưa bật thu âm để dịch), bật passthrough M2->M8 ở chế độ Mic (tắt ở chế độ Loa)
             if not getattr(self.coordinator.config, "mock_mode", False):
                 if self.coordinator.start_passthrough():
                     self._sync_status("Sẵn sàng thu âm (Mic truyền trực tiếp)", "normal")
+                elif getattr(self.coordinator.config, "input_mode", "mic") == "speaker":
+                    self._sync_status("Sẵn sàng thu âm từ Loa (Tắt passthrough tránh lặp âm)", "normal")
 
         def _init_components(self):
             """Khởi tạo và lắp ráp các components theo bố cục Settings trên đỉnh & 2 hộp hội thoại song song."""
@@ -173,6 +205,15 @@ if PYQT6_AVAILABLE:
                 initial_volume=initial_vol,
                 lang_config=lang_cfg,
                 parent=self.home_interface
+            )
+            self.settings_panel.set_input_mode(
+                getattr(self.coordinator.config, "input_mode", "mic"),
+                device_id=getattr(self.coordinator.config, "input_device", None),
+                emit_signal=False,
+            )
+            self.settings_panel.set_preferred_devices(
+                input_dev=getattr(self.coordinator.config, "input_device", None),
+                output_dev=getattr(self.coordinator.config, "output_device", None),
             )
             initial_asr = getattr(self.coordinator.config.asr, "engine", "auto")
             self.settings_panel.set_asr_engine(initial_asr)
@@ -217,6 +258,8 @@ if PYQT6_AVAILABLE:
 
             # Cửa sổ thu gọn nổi (khi thu nhỏ ứng dụng)
             self.mini_window = FloatingMiniWindow()
+            if not self.windowIcon().isNull():
+                self.mini_window.setWindowIcon(self.windowIcon())
             self.mini_window.set_target_badge(self.coordinator.config.tgt_lang)
 
             # 1. Trang làm việc chính trên Sidebar (Giao diện Phiên dịch)
@@ -291,6 +334,10 @@ if PYQT6_AVAILABLE:
             self.settings_panel.pause_clicked.connect(self._pause_stream)
             self.settings_panel.resume_clicked.connect(self._resume_stream)
             self.settings_panel.stop_clicked.connect(self._stop_and_new_record)
+            self.settings_panel.record_start_clicked.connect(self._start_audio_record)
+            self.settings_panel.record_pause_clicked.connect(self._pause_audio_record)
+            self.settings_panel.record_resume_clicked.connect(self._resume_audio_record)
+            self.settings_panel.record_stop_clicked.connect(self._stop_audio_record)
             self.settings_panel.mute_clicked.connect(self._toggle_mute)
             self.settings_panel.save_record_clicked.connect(self._export_log)
             self.settings_panel.clear_clicked.connect(self._clear_transcripts)
@@ -305,6 +352,10 @@ if PYQT6_AVAILABLE:
                 bar.pause_clicked.connect(self._pause_stream)
                 bar.resume_clicked.connect(self._resume_stream)
                 bar.stop_clicked.connect(self._stop_and_new_record)
+                bar.record_start_clicked.connect(self._start_audio_record)
+                bar.record_pause_clicked.connect(self._pause_audio_record)
+                bar.record_resume_clicked.connect(self._resume_audio_record)
+                bar.record_stop_clicked.connect(self._stop_audio_record)
                 bar.mute_clicked.connect(self._toggle_mute)
                 bar.save_record_clicked.connect(self._export_log)
                 bar.clear_clicked.connect(self._clear_transcripts)
@@ -334,10 +385,10 @@ if PYQT6_AVAILABLE:
 
         def _bind_coordinator(self):
             """Gắn các callback từ Coordinator vào Qt Signals."""
-            self.coordinator.on_volume = lambda vol, rms: self.signals.volume_signal.emit(vol, rms)
-            self.coordinator.on_vad = lambda vad: self.signals.vad_signal.emit(vad)
             self.coordinator.on_transcript = lambda src, tgt, m: self.signals.transcript_signal.emit(src, tgt, m)
             self.coordinator.on_partial_transcript = lambda stage, txt: self.signals.partial_transcript_signal.emit(stage, txt)
+            self.coordinator.on_live_asr = lambda txt: self.signals.live_asr_signal.emit(txt)
+            self.coordinator.on_sentence_committed = lambda cid, txt, m: self.signals.sentence_committed_signal.emit(cid, txt, m)
             self.coordinator.on_status = lambda txt, cls: self.signals.status_signal.emit(txt, cls)
             self.coordinator.on_error = lambda msg: self.signals.error_signal.emit(msg)
             self.coordinator.on_summary = lambda txt, meta: self.signals.summary_signal.emit(txt, meta)
@@ -347,6 +398,20 @@ if PYQT6_AVAILABLE:
             self.settings_panel.set_recorder_state(state)
             self.header_bar.set_recorder_state(state)
             self.mini_window.set_recorder_state(state)
+
+        def _sync_audio_record_state(self, state: str, elapsed_sec: Optional[float] = None):
+            self.audio_record_state = state if state in ("recording", "paused") else "idle"
+            val = self.coordinator.get_audio_record_elapsed() if elapsed_sec is None else float(elapsed_sec)
+            self.settings_panel.set_audio_record_state(self.audio_record_state, val)
+            self.header_bar.set_audio_record_state(self.audio_record_state, val)
+            self.mini_window.set_audio_record_state(self.audio_record_state, val)
+
+        def _on_record_timer_tick(self):
+            if self.audio_record_state != "recording":
+                return
+            elapsed = self.coordinator.get_audio_record_elapsed()
+            self.header_bar.set_audio_record_elapsed(elapsed)
+            self.mini_window.set_audio_record_elapsed(elapsed)
 
         def _sync_status(self, text: str, state_type: str = "normal"):
             self.header_bar.set_status(text, state_type)
@@ -381,12 +446,33 @@ if PYQT6_AVAILABLE:
                 if getattr(self.coordinator.config, "enable_auto_summary", True):
                     self.summary_timer.start()
 
+                is_speaker = getattr(self.coordinator.config, "input_mode", "mic") == "speaker"
+                router_active = (
+                    hasattr(self.coordinator, "system_audio_router")
+                    and self.coordinator.system_audio_router.is_active()
+                )
                 if self.is_muted:
                     self._sync_status("Đã tắt Mic (Muted)", "muted")
                 else:
-                    self._sync_status("Đang lắng nghe...", "streaming")
+                    if is_speaker:
+                        st_text = (
+                            "Đang thu & tách luồng âm thanh máy tính..."
+                            if router_active
+                            else "Đang thu âm từ Loa..."
+                        )
+                    else:
+                        st_text = "Đang lắng nghe..."
+                    self._sync_status(st_text, "streaming")
                 self._clear_alert()
-                self._notify("Đã bắt đầu bản ghi mới: Âm thanh chuyển trực tiếp ra Mic ảo & Nhận diện giọng nói.")
+                self._notify(
+                    (
+                        "Đã tách âm thanh máy tính (Zoom/Teams/Web) đi qua App và phát bản dịch ra Loa M8."
+                        if router_active
+                        else "Đã bắt đầu dịch âm thanh phát ra từ Loa qua Module M8."
+                    )
+                    if is_speaker
+                    else "Đã bắt đầu bản ghi mới: Âm thanh chuyển trực tiếp ra Mic ảo & Nhận diện giọng nói."
+                )
             except Exception as e:
                 self.is_streaming = False
                 self.is_paused = False
@@ -395,7 +481,7 @@ if PYQT6_AVAILABLE:
                 QMessageBox.critical(self, "Lỗi khởi động", f"Không thể bắt đầu thu âm:\n{str(e)}")
 
         def _pause_stream(self):
-            """Tạm dừng thu âm tạm thời (Pause)."""
+            """Tạm dừng dịch (tự động đợi dịch và phát nốt câu cuối nếu đang dở trước khi passthrough)."""
             if not self.is_streaming or self.is_paused:
                 return
 
@@ -404,11 +490,23 @@ if PYQT6_AVAILABLE:
             self.summary_timer.stop()
             self._sync_recorder_state("paused")
 
+            is_speaker = getattr(self.coordinator.config, "input_mode", "mic") == "speaker"
+            if getattr(self.coordinator, "is_draining_pause", False):
+                self._sync_status("Đang hoàn tất câu cuối trước khi tạm dừng...", "processing")
+                self._notify("Đang dịch và phát nốt câu cuối trước khi tạm dừng.")
+                return
+
             if self.is_muted:
                 self._sync_status("Đã tắt Mic (Muted)", "muted")
+            elif is_speaker:
+                self._sync_status("Đang tạm dừng (Thu âm từ Loa)", "normal")
             else:
                 self._sync_status("Đang tạm dừng (Mic truyền trực tiếp)", "normal")
-            self._notify("Đã tạm dừng dịch. Âm thanh gốc vẫn đang truyền qua đầu ra.")
+            self._notify(
+                "Đã tạm dừng dịch (đã tắt passthrough ở chế độ Loa)."
+                if is_speaker
+                else "Đã tạm dừng dịch. Âm thanh gốc vẫn đang truyền qua đầu ra."
+            )
 
         def _resume_stream(self):
             """Tiếp tục thu âm bản ghi hiện tại sau khi tạm dừng (Resume)."""
@@ -421,10 +519,11 @@ if PYQT6_AVAILABLE:
                 self.summary_timer.start()
             self._sync_recorder_state("recording")
 
+            is_speaker = getattr(self.coordinator.config, "input_mode", "mic") == "speaker"
             if self.is_muted:
                 self._sync_status("Đã tắt Mic (Muted)", "muted")
             else:
-                self._sync_status("Đang lắng nghe...", "streaming")
+                self._sync_status("Đang thu âm từ Loa..." if is_speaker else "Đang lắng nghe...", "streaming")
             self._notify("Đã tiếp tục thu âm.")
 
         def _stop_and_new_record(self):
@@ -442,30 +541,106 @@ if PYQT6_AVAILABLE:
             except Exception:
                 pass
 
-            # Dừng dịch -> giữ nguyên văn bản đã nhận diện và truyền trực tiếp âm thanh gốc M2 -> M8
+            # Dừng dịch -> giữ nguyên văn bản đã nhận diện và truyền trực tiếp âm thanh gốc M2 -> M8 (chế độ Mic)
+            is_speaker = getattr(self.coordinator.config, "input_mode", "mic") == "speaker"
             self.footer_bar.clear()
             self._clear_alert()
+            self.transcript_panel.update_live_draft("")
             self.mini_window.set_pending_translation("clear", "")
             if self.is_muted:
                 self._sync_status("Đã tắt Mic (Muted)", "muted")
             elif getattr(self.coordinator, "is_passthrough", False):
                 self._sync_status("Sẵn sàng thu âm (Mic truyền trực tiếp)", "normal")
+            elif is_speaker:
+                self._sync_status("Sẵn sàng thu âm từ Loa (Tắt passthrough tránh lặp âm)", "normal")
             else:
                 self._sync_status("Sẵn sàng thu âm", "normal")
-            self._notify("Đã dừng dịch. Âm thanh gốc từ Micro đang truyền thẳng qua đầu ra.")
+            self._notify(
+                "Đã dừng dịch âm thanh từ Loa."
+                if is_speaker
+                else "Đã dừng dịch. Âm thanh gốc từ Micro đang truyền thẳng qua đầu ra."
+            )
 
         def _stop_stream(self):
             """Dừng hẳn record (hàm tương thích ngược)."""
             self._stop_and_new_record()
 
         def _toggle_stream(self):
-            """Bật/tắt/tạm dừng luồng thu âm."""
+            """Bật hoặc dừng luồng phiên dịch từ khay hệ thống."""
             if not self.is_streaming:
                 self._start_stream()
-            elif self.is_paused:
-                self._resume_stream()
             else:
-                self._pause_stream()
+                self._stop_and_new_record()
+
+        def _start_audio_record(self):
+            """Bắt đầu ghi âm luồng âm thanh đầu vào từ lúc bấm nút Record đỏ."""
+            if self.audio_record_state != "idle":
+                return
+            try:
+                self.coordinator.start_audio_recording()
+                self._sync_audio_record_state("recording", 0.0)
+                self._record_timer.start()
+                self._notify("Đã bắt đầu ghi âm. Bấm lại nút đỏ để Tạm dừng hoặc ■ để Dừng & lưu.")
+            except Exception as e:
+                self._record_timer.stop()
+                self._sync_audio_record_state("idle", 0.0)
+                self._sync_alert(f"Lỗi bắt đầu ghi âm: {e}", "error")
+                QMessageBox.critical(self, "Lỗi ghi âm", f"Không thể bắt đầu ghi âm:\n{str(e)}")
+
+        def _pause_audio_record(self):
+            """Tạm dừng ghi âm hiện tại."""
+            if self.audio_record_state != "recording":
+                return
+            if self.coordinator.pause_audio_recording():
+                self._record_timer.stop()
+                self._sync_audio_record_state("paused", self.coordinator.get_audio_record_elapsed())
+                self._notify("Đã tạm dừng ghi âm.")
+
+        def _resume_audio_record(self):
+            """Tiếp tục ghi âm đoạn record hiện tại sau khi tạm dừng."""
+            if self.audio_record_state != "paused":
+                return
+            try:
+                if self.coordinator.resume_audio_recording():
+                    self._sync_audio_record_state("recording", self.coordinator.get_audio_record_elapsed())
+                    self._record_timer.start()
+                    self._notify("Đã tiếp tục ghi âm.")
+            except Exception as e:
+                self._sync_alert(f"Lỗi tiếp tục ghi âm: {e}", "error")
+
+        def _stop_audio_record(self):
+            """Dừng hẳn đoạn record và hỏi người dùng nơi lưu file WAV."""
+            if self.audio_record_state == "idle":
+                return
+            self._record_timer.stop()
+            temp_wav, duration_sec = self.coordinator.stop_audio_recording()
+            self._sync_audio_record_state("idle", 0.0)
+
+            if not temp_wav or duration_sec <= 0.0:
+                self._notify("Chưa có dữ liệu âm thanh nào được ghi.", "warning")
+                return
+
+            default_name = f"recording_{datetime.now().strftime('%Y%m%d_%H%M%S')}.wav"
+            dlg_parent = self.mini_window if (self._is_mini_mode and self.mini_window.isVisible()) else self
+            file_path, _ = QFileDialog.getSaveFileName(
+                dlg_parent,
+                "Lưu đoạn ghi âm",
+                default_name,
+                "WAV Audio (*.wav);;All Files (*)",
+            )
+            if file_path:
+                try:
+                    saved_path = AudioRecorder.save_temp_wav(temp_wav, file_path)
+                    self._notify(
+                        f"Đã lưu đoạn ghi âm ({format_record_duration(duration_sec)}): {os.path.basename(saved_path)}",
+                        "success",
+                    )
+                except Exception as e:
+                    AudioRecorder._safe_unlink(temp_wav)
+                    QMessageBox.warning(dlg_parent, "Lỗi lưu file ghi âm", f"Không thể lưu file:\n{str(e)}")
+            else:
+                AudioRecorder._safe_unlink(temp_wav)
+                self._notify("Đã hủy lưu đoạn ghi âm.", "warning")
 
         def _toggle_mute(self):
             """Bật/tắt chế độ Mute mic."""
@@ -478,12 +653,18 @@ if PYQT6_AVAILABLE:
             if self.is_muted:
                 self._sync_status("Đã tắt Mic (Muted)", "muted")
             else:
+                is_speaker = getattr(self.coordinator.config, "input_mode", "mic") == "speaker"
                 if self.is_paused:
-                    self._sync_status("Đang tạm dừng (Mic truyền trực tiếp)", "normal")
+                    self._sync_status(
+                        "Đang tạm dừng (Thu âm từ Loa)" if is_speaker else "Đang tạm dừng (Mic truyền trực tiếp)",
+                        "normal"
+                    )
                 elif self.is_streaming:
-                    self._sync_status("Đang lắng nghe...", "streaming")
+                    self._sync_status("Đang thu âm từ Loa..." if is_speaker else "Đang lắng nghe...", "streaming")
                 elif getattr(self.coordinator, "is_passthrough", False):
                     self._sync_status("Sẵn sàng thu âm (Mic truyền trực tiếp)", "normal")
+                elif is_speaker:
+                    self._sync_status("Sẵn sàng thu âm từ Loa (Tắt passthrough tránh lặp âm)", "normal")
                 else:
                     self._sync_status("Sẵn sàng thu âm", "normal")
 
@@ -518,6 +699,7 @@ if PYQT6_AVAILABLE:
                 tgt_lang=cfg.get("tgt_lang"),
                 voice=cfg.get("voice"),
                 volume=cfg.get("volume"),
+                input_mode=cfg.get("input_mode"),
                 input_dev=cfg.get("input_dev"),
                 output_dev=cfg.get("output_dev"),
                 asr_engine=cfg.get("asr_engine"),
@@ -536,22 +718,35 @@ if PYQT6_AVAILABLE:
             if use_cache_first:
                 cached = get_cache_section("devices_snapshot")
                 if isinstance(cached, dict) and cached.get("inputs") and cached.get("outputs"):
-                    self.settings_panel.reload_devices(cached["inputs"], cached["outputs"])
+                    cached_speakers = cached.get("speakers") or extract_speaker_input_devices(cached["outputs"])
+                    self.settings_panel.reload_devices(
+                        cached["inputs"], cached["outputs"], speaker_devices=cached_speakers
+                    )
                 input_devices, output_devices = query_pipewire_all_devices(retries=1, delay=0.05)
             else:
                 input_devices, output_devices = query_pipewire_all_devices(
                     retries=3, delay=0.1, force_refresh=True
                 )
 
+            speaker_devices = extract_speaker_input_devices(output_devices)
             if input_devices or output_devices:
                 set_cache_section(
                     "devices_snapshot",
-                    {"inputs": input_devices, "outputs": output_devices},
+                    {
+                        "inputs": input_devices,
+                        "outputs": output_devices,
+                        "speakers": speaker_devices,
+                    },
                 )
-            self.settings_panel.reload_devices(input_devices, output_devices)
+            self.settings_panel.reload_devices(
+                input_devices, output_devices, speaker_devices=speaker_devices
+            )
             count_in = len(input_devices)
+            count_spk = len(speaker_devices)
             count_out = len(output_devices)
-            self._notify(f"Đã cập nhật: {count_in} microphone, {count_out} cổng phát PipeWire thật.")
+            self._notify(
+                f"Đã cập nhật: {count_in} microphone, {count_spk} loa hệ thống, {count_out} cổng phát PipeWire thật."
+            )
 
         def _sync_voices(self):
             """Đồng bộ danh sách giọng đọc theo ngôn ngữ đích."""
@@ -693,50 +888,26 @@ if PYQT6_AVAILABLE:
             """Chuyển nút tải ở SettingsPanel sang mở Modal Quản lý Ngôn ngữ cho cặp đang chọn."""
             self._open_language_manager(highlight_langs=(src, tgt))
 
-        def _on_model_download_finished(self, success: bool, message: str):
-            """Xử lý sau khi luồng tải mô hình kết thúc."""
-            self.settings_panel.set_downloading_state(False, message)
-            if success:
-                self._notify(message, "success")
-            else:
-                self._notify(message, "warning")
-
         def _show_help_dialog(self):
             """Hiển thị hướng dẫn sử dụng."""
             show_guide_dialog(self)
 
         def _notify(self, message: str, level: str = "success"):
             """Hiển thị thông báo góc trên bên phải."""
-            if level == "error":
-                InfoBar.error(
-                    title="Lỗi",
-                    content=message,
-                    orient=Qt_Horizontal,
-                    isClosable=True,
-                    position=InfoBarPosition.TOP_RIGHT,
-                    duration=3000,
-                    parent=self
-                )
-            elif level == "warning":
-                InfoBar.warning(
-                    title="Cảnh báo",
-                    content=message,
-                    orient=Qt_Horizontal,
-                    isClosable=True,
-                    position=InfoBarPosition.TOP_RIGHT,
-                    duration=3000,
-                    parent=self
-                )
-            else:
-                InfoBar.success(
-                    title="Thông báo",
-                    content=message,
-                    orient=Qt_Horizontal,
-                    isClosable=True,
-                    position=InfoBarPosition.TOP_RIGHT,
-                    duration=2500,
-                    parent=self
-                )
+            notify_map = {
+                "error": (InfoBar.error, "Lỗi", 3000),
+                "warning": (InfoBar.warning, "Cảnh báo", 3000),
+            }
+            bar_fn, title, duration = notify_map.get(level, (InfoBar.success, "Thông báo", 2500))
+            bar_fn(
+                title=title,
+                content=message,
+                orient=Qt_Horizontal,
+                isClosable=True,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=duration,
+                parent=self,
+            )
 
         # =====================================================================
         # QUẢN LÝ GIAO DIỆN & THEME
@@ -762,7 +933,7 @@ if PYQT6_AVAILABLE:
             )
             if hasattr(self, "titleBar") and hasattr(self.titleBar, "titleLabel"):
                 pal = get_theme_palette(self.current_theme)
-                self.titleBar.titleLabel.setStyleSheet(f"color: {pal['text_primary']};")
+                self.titleBar.titleLabel.setStyleSheet(f"color: {pal['text_primary']}; padding-left: 8px;")
 
             self.settings_panel.set_theme(self.current_theme)
             self.header_bar.set_theme(self.current_theme)
@@ -781,6 +952,7 @@ if PYQT6_AVAILABLE:
             if hasattr(self, "setCustomBackgroundColor"):
                 self.setCustomBackgroundColor(light=pal_light["window_bg"], dark=pal_dark["window_bg"])
             sb_qss = get_scrollbar_qss(self.current_theme)
+            tip_qss = get_tooltip_qss(self.current_theme)
             self.setStyleSheet(f"""
                 QWidget {{
                     font-family: "{self.font_family}", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -789,6 +961,7 @@ if PYQT6_AVAILABLE:
                     color: {pal['text_primary']};
                 }}
                 {sb_qss}
+                {tip_qss}
             """)
 
         # =====================================================================
@@ -819,24 +992,7 @@ if PYQT6_AVAILABLE:
                 self._sync_alert(" | ".join(err_parts), "error")
                 return
 
-            slow_msg = metrics.get("slow_warning")
-            if not slow_msg:
-                asr_d = float(metrics.get("asr_duration") or 0.0)
-                mt_d = float(metrics.get("trans_duration") or 0.0)
-                tts_d = float(metrics.get("tts_duration") or 0.0)
-                e2e_d = float(metrics.get("latency_e2e") or 0.0)
-                slow_parts = []
-                if asr_d >= 1.5:
-                    slow_parts.append(f"ASR {asr_d:.2f}s")
-                if mt_d >= 1.5:
-                    slow_parts.append(f"Dịch {mt_d:.2f}s")
-                if tts_d >= 2.5:
-                    slow_parts.append(f"TTS {tts_d:.2f}s")
-                if slow_parts:
-                    slow_msg = f"Xử lý chậm ({', '.join(slow_parts)})"
-                elif e2e_d >= 3.0:
-                    slow_msg = f"Xử lý chậm ({e2e_d:.2f}s)"
-
+            slow_msg = metrics.get("slow_warning") or format_slow_warning(metrics)
             if slow_msg:
                 self._sync_alert(slow_msg, "warning")
             else:
@@ -845,6 +1001,14 @@ if PYQT6_AVAILABLE:
         def _on_coord_partial_transcript(self, stage: str, text: str):
             """Cập nhật câu đang nhận diện/dịch trực tiếp sang cửa sổ thu gọn."""
             self.mini_window.set_pending_translation(stage, text)
+
+        def _on_coord_live_asr(self, text: str):
+            """Cập nhật dòng 'Đang nói (Live)' trên khung chính theo từng nhịp streaming ASR."""
+            self.transcript_panel.update_live_draft(text)
+
+        def _on_coord_sentence_committed(self, commit_id: int, src_text: str, meta: dict):
+            """Chốt cố định câu ASR hoàn chỉnh trên khung chính ngay khi hậu ASR thấy hết câu."""
+            self.transcript_panel.commit_live_sentence(commit_id, src_text, metrics=meta)
 
         def _on_coord_status(self, text: str, state_type: str):
             self._sync_status(text, state_type)
@@ -895,6 +1059,10 @@ if PYQT6_AVAILABLE:
             self.mini_window.set_theme(self.current_theme)
             self.mini_window.set_target_badge(self.coordinator.config.tgt_lang)
             self.mini_window.set_recorder_state(self.header_bar.recorder_state)
+            self.mini_window.set_audio_record_state(
+                self.audio_record_state,
+                self.coordinator.get_audio_record_elapsed(),
+            )
             self.mini_window.set_muted_state(self.is_muted)
             if not self.mini_window._recent_completed and getattr(self.transcript_panel, "_tgt_lines", None):
                 self.mini_window.sync_translations(self.transcript_panel._tgt_lines)
@@ -904,8 +1072,10 @@ if PYQT6_AVAILABLE:
         def restore_from_mini_mode(self):
             """Đóng cửa sổ nổi nhỏ và mở rộng lại cửa sổ chính đầy đủ."""
             self._is_mini_mode = False
-            self.mini_window.hide()
             minimized_flag = getattr(Qt.WindowState, "WindowMinimized", getattr(Qt, "WindowMinimized", None))
+            if minimized_flag is not None and (self.mini_window.windowState() & minimized_flag):
+                self.mini_window.setWindowState(self.mini_window.windowState() & ~minimized_flag)
+            self.mini_window.hide()
             if minimized_flag is not None:
                 self.setWindowState(self.windowState() & ~minimized_flag)
             self.showNormal()
@@ -924,6 +1094,13 @@ if PYQT6_AVAILABLE:
                     self.coordinator.config.confirm_before_exit = False
                     self.coordinator.config.save_user_settings()
                 self.exit_app()
+
+        def resizeEvent(self, event):
+            """Giữ thanh tiêu đề phía trên phủ toàn bộ chiều ngang để sidebar luôn nằm dưới thanh tiêu đề."""
+            super().resizeEvent(event)
+            if hasattr(self, "titleBar") and self.titleBar:
+                self.titleBar.move(0, 0)
+                self.titleBar.resize(self.width(), self.titleBar.height())
 
         def changeEvent(self, event):
             """Chỉ khi bấm Thu nhỏ (Minimize) mới chuyển sang cửa sổ mini nổi."""
@@ -944,16 +1121,11 @@ if PYQT6_AVAILABLE:
                 self.tray_icon.setIcon(icon)
             self.tray_icon.setToolTip("AI Audio Translator - Đang chạy nền")
 
-            tray_menu = QMenu()
-            action_show = tray_menu.addAction("Mở giao diện")
-            action_show.triggered.connect(self._show_from_tray)
-
-            action_toggle = tray_menu.addAction("Bật / Dừng thu âm")
-            action_toggle.triggered.connect(self._toggle_stream)
-
+            tray_menu = SystemTrayMenu(parent=self)
+            tray_menu.addAction(Action(FIF.HOME, "Mở giao diện", triggered=self._show_from_tray))
+            tray_menu.addAction(Action(FIF.PLAY, "Bắt đầu / Dừng phiên dịch", triggered=self._toggle_stream))
             tray_menu.addSeparator()
-            action_exit = tray_menu.addAction("Thoát ứng dụng hoàn toàn")
-            action_exit.triggered.connect(self.exit_app)
+            tray_menu.addAction(Action(FIF.CLOSE, "Thoát ứng dụng hoàn toàn", triggered=self.exit_app))
 
             self.tray_icon.setContextMenu(tray_menu)
             self.tray_icon.activated.connect(self._on_tray_activated)
@@ -970,11 +1142,17 @@ if PYQT6_AVAILABLE:
             self.showNormal()
             self.activateWindow()
 
-        def exit_app(self):
-            """Thoát hoàn toàn ứng dụng và dừng mọi pipeline."""
-            self._force_exit = True
+        def _cleanup_resources(self):
+            """Dừng pipeline, đóng cửa sổ mini và ẩn tray icon an toàn (idempotent)."""
+            if self._cleaned_up:
+                return
+            self._cleaned_up = True
             self._closing_app = True
             self._is_mini_mode = False
+            if hasattr(self, "_record_timer") and self._record_timer:
+                self._record_timer.stop()
+            if hasattr(self, "coordinator") and self.coordinator:
+                self.coordinator.discard_audio_recording()
             if hasattr(self, "mini_window") and self.mini_window:
                 self.mini_window.hide()
                 self.mini_window.close()
@@ -983,26 +1161,17 @@ if PYQT6_AVAILABLE:
             self.coordinator.close()
             if hasattr(self, "tray_icon") and self.tray_icon:
                 self.tray_icon.hide()
+
+        def exit_app(self):
+            """Thoát hoàn toàn ứng dụng và dừng mọi pipeline."""
+            self._force_exit = True
+            self._cleanup_resources()
             self.close()
             QApplication.quit()
 
         def closeEvent(self, event):
-            """
-            Khi bấm nút đóng [X] trên cửa sổ chính:
-            - Dừng toàn bộ pipeline thu âm & nhận diện và giải phóng micro ảo
-            - Đóng cửa sổ mini (nếu có) và ẩn tray icon
-            - Chấp nhận sự kiện đóng cửa sổ để Qt thoát sạch sẽ (code 0).
-            """
-            self._closing_app = True
-            self._is_mini_mode = False
-            if hasattr(self, "mini_window") and self.mini_window:
-                self.mini_window.hide()
-                self.mini_window.close()
-            if self.is_streaming:
-                self.coordinator.stop_pipeline(resume_passthrough=False)
-            self.coordinator.close()
-            if hasattr(self, "tray_icon") and self.tray_icon:
-                self.tray_icon.hide()
+            """Khi bấm nút đóng [X] trên cửa sổ chính: dừng pipeline và giải phóng tài nguyên."""
+            self._cleanup_resources()
             event.accept()
 
         # =====================================================================
@@ -1028,6 +1197,10 @@ if PYQT6_AVAILABLE:
         def lbl_vol_val(self): return self.settings_panel.lbl_vol_val
         @property
         def btn_start(self): return self.header_bar.btn_start
+        @property
+        def btn_record(self): return self.header_bar.btn_record
+        @property
+        def btn_record_stop(self): return self.header_bar.btn_record_stop
         @property
         def btn_stop(self): return self.header_bar.btn_stop
         @property

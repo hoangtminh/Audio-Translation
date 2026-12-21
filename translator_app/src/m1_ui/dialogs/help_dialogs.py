@@ -5,29 +5,37 @@ Hỗ trợ đồng bộ theme Sáng/Tối và bố cục thực tế của ứng
 
 try:
     from PyQt6.QtWidgets import (
-        QDialog, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QScrollArea, QWidget
+        QDialog, QVBoxLayout, QHBoxLayout, QLabel, QWidget
     )
     from PyQt6.QtCore import Qt
     from PyQt6.QtGui import QFont
     from qfluentwidgets import (
+        CardWidget, SimpleCardWidget, InfoBadge, SingleDirectionScrollArea,
         SubtitleLabel, StrongBodyLabel, CaptionLabel, BodyLabel, PrimaryPushButton
     )
     PYQT6_AVAILABLE = True
 except ImportError:
     try:
         from PySide6.QtWidgets import (
-            QDialog, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QScrollArea, QWidget
+            QDialog, QVBoxLayout, QHBoxLayout, QLabel, QWidget
         )
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QFont
         from qfluentwidgets import (
+            CardWidget, SimpleCardWidget, InfoBadge, SingleDirectionScrollArea,
             SubtitleLabel, StrongBodyLabel, CaptionLabel, BodyLabel, PrimaryPushButton
         )
         PYQT6_AVAILABLE = True
     except ImportError:
         PYQT6_AVAILABLE = False
 
-from src.m1_ui.styles import get_theme_palette, get_scrollbar_qss, apply_fluent_theme_overrides
+from src.m1_ui.styles import (
+    get_theme_palette,
+    get_scrollbar_qss,
+    get_tooltip_qss,
+    apply_fluent_theme_overrides,
+    install_fluent_tooltips,
+)
 
 
 GUIDE_STEPS = [
@@ -47,8 +55,10 @@ GUIDE_STEPS = [
     ),
     (
         "3",
-        "Bắt đầu dịch & Theo dõi hội thoại song song",
-        "• Bấm nút ▶ (Bắt đầu) trên thanh trạng thái để bắt đầu thu và dịch thời gian thực; có thể Tạm dừng (⏸), Dừng (⏹), Tắt Mic (🎙), Lưu nhật ký (Ctrl+S) hoặc Xóa hội thoại (🗑).\n"
+        "Bắt đầu dịch & Ghi âm song song",
+        "• Bấm nút Bắt đầu dịch trên thanh trạng thái để bắt đầu phiên dịch; bấm lại để Dừng dịch (hoặc chuột phải để Tạm dừng/Tiếp tục).\n"
+        "• Bấm nút Record đỏ bất kỳ lúc nào để bắt đầu ghi âm luồng âm thanh đầu vào (Mic/Loa); bấm lại để Tạm dừng/Tiếp tục ghi âm hoặc bấm nút Dừng ghi màu đỏ để lưu file WAV.\n"
+        "• Các nút còn lại: Tắt/Bật Micro, Lưu nhật ký văn bản & tóm tắt (Ctrl+S) và Xóa hội thoại.\n"
         "• Khung KẾT QUẢ ASR (NGUỒN) và KẾT QUẢ DỊCH (ĐÍCH) hiển thị từng câu khớp hàng, tự cuộn đồng bộ và đính kèm thời gian xử lý.\n"
         "• Quan sát mục TRẠNG THÁI: khi xử lý chậm hoặc xảy ra lỗi API/thiết bị, nhãn cảnh báo sẽ hiện ngay bên cạnh trạng thái."
     ),
@@ -72,8 +82,6 @@ SHORTCUT_ITEMS = [
 
 if PYQT6_AVAILABLE:
     Qt_AlignCenter = getattr(Qt.AlignmentFlag, "AlignCenter", getattr(Qt, "AlignCenter", None))
-    Qt_AlignTop = getattr(Qt.AlignmentFlag, "AlignTop", getattr(Qt, "AlignTop", None))
-    Qt_NoFrame = getattr(QFrame.Shape, "NoFrame", getattr(QFrame, "NoFrame", None))
 
     class GuideDialog(QDialog):
         """Hộp thoại hướng dẫn sử dụng chi tiết theo 4 bước thao tác."""
@@ -88,7 +96,6 @@ if PYQT6_AVAILABLE:
             self._apply_theme()
 
         def _init_ui(self):
-            pal = get_theme_palette(self.current_theme)
             root = QVBoxLayout(self)
             root.setContentsMargins(20, 18, 20, 16)
             root.setSpacing(12)
@@ -104,11 +111,9 @@ if PYQT6_AVAILABLE:
             self.lbl_intro.setWordWrap(True)
             root.addWidget(self.lbl_intro)
 
-            scroll = QScrollArea(self)
+            scroll = SingleDirectionScrollArea(self)
             scroll.setWidgetResizable(True)
-            if Qt_NoFrame is not None:
-                scroll.setFrameShape(Qt_NoFrame)
-            scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+            scroll.setStyleSheet("SingleDirectionScrollArea { background: transparent; border: none; }")
 
             content_widget = QWidget(scroll)
             content_widget.setStyleSheet("background: transparent;")
@@ -117,17 +122,16 @@ if PYQT6_AVAILABLE:
             steps_layout.setSpacing(10)
 
             self._step_cards = []
-            self._step_badges = []
             self._step_descs = []
 
             for num, heading, body in GUIDE_STEPS:
-                card = QFrame(content_widget)
+                card = CardWidget(content_widget)
                 card.setObjectName("guideStepCard")
                 c_layout = QHBoxLayout(card)
                 c_layout.setContentsMargins(12, 10, 12, 10)
                 c_layout.setSpacing(10)
 
-                badge = QLabel(num, card)
+                badge = InfoBadge.attension(num, card)
                 badge.setFixedSize(24, 24)
                 if Qt_AlignCenter is not None:
                     badge.setAlignment(Qt_AlignCenter)
@@ -145,14 +149,12 @@ if PYQT6_AVAILABLE:
                 lbl_head.setWordWrap(True)
                 lbl_body = BodyLabel(body, card)
                 lbl_body.setWordWrap(True)
-                lbl_body.setStyleSheet(f"color: {pal['text_secondary']}; font-size: 12px;")
                 text_col.addWidget(lbl_head)
                 text_col.addWidget(lbl_body)
                 c_layout.addLayout(text_col, stretch=1)
 
                 steps_layout.addWidget(card)
                 self._step_cards.append(card)
-                self._step_badges.append(badge)
                 self._step_descs.append(lbl_body)
 
             steps_layout.addStretch(1)
@@ -160,14 +162,13 @@ if PYQT6_AVAILABLE:
             root.addWidget(scroll, stretch=1)
 
             # Thanh phím tắt gọn gàng ở chân hộp thoại
-            self.shortcut_bar = QFrame(self)
+            self.shortcut_bar = SimpleCardWidget(self)
             self.shortcut_bar.setObjectName("guideShortcutBar")
             sc_layout = QHBoxLayout(self.shortcut_bar)
             sc_layout.setContentsMargins(12, 8, 12, 8)
             sc_layout.setSpacing(8)
 
             self.lbl_sc_title = CaptionLabel("PHÍM TẮT:", self.shortcut_bar)
-            self.lbl_sc_title.setStyleSheet("font-weight: bold;")
             sc_layout.addWidget(self.lbl_sc_title)
 
             self._sc_labels = []
@@ -185,30 +186,29 @@ if PYQT6_AVAILABLE:
             self.btn_ok.clicked.connect(self.accept)
             btn_row.addWidget(self.btn_ok)
             root.addLayout(btn_row)
+            install_fluent_tooltips(self, show_delay=250)
 
         def _apply_theme(self):
             pal = get_theme_palette(self.current_theme)
-            self.setStyleSheet(f"QDialog {{ background-color: {pal['window_bg']}; }} {get_scrollbar_qss(self.current_theme)}")
+            self.setStyleSheet(
+                f"QDialog {{ background-color: {pal['window_bg']}; }} "
+                f"{get_scrollbar_qss(self.current_theme)} "
+                f"{get_tooltip_qss(self.current_theme)}"
+            )
             apply_fluent_theme_overrides(self, self.current_theme)
             self.lbl_intro.setStyleSheet(f"color: {pal['text_secondary']};")
 
             card_qss = (
-                f"QFrame#guideStepCard {{ "
+                f"CardWidget#guideStepCard {{ "
                 f"background-color: {pal['card_bg']}; border: 1px solid {pal['border']}; border-radius: 8px; }}"
             )
-            badge_qss = (
-                f"background-color: {pal['badge_bg']}; color: {pal['accent']}; "
-                f"border: 1px solid {pal['border']}; border-radius: 12px; "
-                f"font-size: 11px; font-weight: bold;"
-            )
             desc_qss = f"color: {pal['text_secondary']}; font-size: 12px;"
-            for card, badge, desc in zip(self._step_cards, self._step_badges, self._step_descs):
+            for card, desc in zip(self._step_cards, self._step_descs):
                 card.setStyleSheet(card_qss)
-                badge.setStyleSheet(badge_qss)
                 desc.setStyleSheet(desc_qss)
 
             self.shortcut_bar.setStyleSheet(
-                f"QFrame#guideShortcutBar {{ "
+                f"SimpleCardWidget#guideShortcutBar {{ "
                 f"background-color: {pal['card_inner_bg']}; border: 1px solid {pal['border']}; border-radius: 8px; }}"
             )
             self.lbl_sc_title.setStyleSheet(f"color: {pal['text_secondary']}; font-weight: bold; font-size: 10px;")

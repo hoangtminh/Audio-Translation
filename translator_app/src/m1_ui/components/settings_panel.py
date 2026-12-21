@@ -2,11 +2,11 @@
 
 from typing import Dict, List, Optional
 try:
-    from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSizePolicy, QFrame
+    from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSizePolicy
     from PyQt6.QtCore import Qt, pyqtSignal as Signal, QSize
-    from PyQt6.QtGui import QFont, QIcon, QPixmap, QPainter, QColor
+    from PyQt6.QtGui import QFont
     from qfluentwidgets import (
-        CardWidget, SubtitleLabel, CaptionLabel, StrongBodyLabel,
+        CardWidget, SimpleCardWidget, SubtitleLabel, CaptionLabel, StrongBodyLabel,
         ComboBox, Slider, PrimaryPushButton, PushButton,
         PrimaryToolButton, ToolButton,
         TransparentToolButton, FluentIcon as FIF,
@@ -15,11 +15,11 @@ try:
     PYQT6_AVAILABLE = True
 except ImportError:
     try:
-        from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSizePolicy, QFrame
+        from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSizePolicy
         from PySide6.QtCore import Qt, Signal, QSize
-        from PySide6.QtGui import QFont, QIcon, QPixmap, QPainter, QColor
+        from PySide6.QtGui import QFont
         from qfluentwidgets import (
-            CardWidget, SubtitleLabel, CaptionLabel, StrongBodyLabel,
+            CardWidget, SimpleCardWidget, SubtitleLabel, CaptionLabel, StrongBodyLabel,
             ComboBox, Slider, PrimaryPushButton, PushButton,
             PrimaryToolButton, ToolButton,
             TransparentToolButton, FluentIcon as FIF,
@@ -30,27 +30,30 @@ except ImportError:
         PYQT6_AVAILABLE = False
 
 from src.m1_ui.styles import get_theme_palette
+from src.m1_ui.components.media_controls import (
+    MediaControlsMixin,
+    get_record_idle_icon,
+    get_record_stop_icon,
+    apply_translation_button_state,
+)
 from src.core.config import LanguageVoiceConfig
+from src.core.device_utils import _is_virtual_translator_sink, extract_speaker_input_devices
 
 Qt_Horizontal = getattr(Qt.Orientation, "Horizontal", getattr(Qt, "Horizontal", None))
 Font_Bold = getattr(QFont.Weight, "Bold", getattr(QFont, "Bold", 75))
 Qt_ToolButtonIconOnly = getattr(getattr(Qt, "ToolButtonStyle", None), "ToolButtonIconOnly", getattr(Qt, "ToolButtonIconOnly", None))
 
 
-def get_stop_icon(color: str = "#f43f5e") -> QIcon:
-    """Tạo biểu tượng hình vuông Stop (■) bo góc chuẩn Media Recorder."""
-    pix = QPixmap(20, 20)
-    pix.fill(Qt.GlobalColor.transparent if hasattr(Qt, "GlobalColor") else Qt.transparent)
-    painter = QPainter(pix)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing if hasattr(QPainter, "RenderHint") else QPainter.Antialiasing)
-    painter.setBrush(QColor(color))
-    painter.setPen(Qt.PenStyle.NoPen if hasattr(Qt, "PenStyle") else Qt.NoPen)
-    painter.drawRoundedRect(3, 3, 14, 14, 2.5, 2.5)
-    painter.end()
-    return QIcon(pix)
+_TTS_STATUS_HINTS = {
+    "piper": ("Piper TTS: Mô hình offline ONNX siêu nhẹ (<200MB RAM, RTF ~0.08x) cho {lang}", "#10b981"),
+    "sherpa": ("Sherpa-ONNX: Động cơ C++ Offline siêu tốc (k2-fsa, RTF < 0.1x) cho {lang}", "#06b6d4"),
+    "kokoro": ("Kokoro-82M: Giọng đọc offline tự nhiên cao cấp cho {lang}", "#a855f7"),
+    "edge_tts": ("Edge-TTS: Giọng đọc Cloud Neural chất lượng phòng thu (Microsoft Edge) cho {lang}", "#38bdf8"),
+}
+
 
 if PYQT6_AVAILABLE:
-    class SettingsPanel(CardWidget):
+    class SettingsPanel(MediaControlsMixin, CardWidget):
         """Khung Cài đặt ngang phía trên chuẩn bố cục trực quan mới."""
         settings_changed = Signal(dict)
         language_swapped = Signal(str, str)
@@ -58,6 +61,10 @@ if PYQT6_AVAILABLE:
         pause_clicked = Signal()
         resume_clicked = Signal()
         stop_clicked = Signal()
+        record_start_clicked = Signal()
+        record_pause_clicked = Signal()
+        record_resume_clicked = Signal()
+        record_stop_clicked = Signal()
         toggle_clicked = Signal()
         mute_clicked = Signal()
         save_record_clicked = Signal()
@@ -72,10 +79,15 @@ if PYQT6_AVAILABLE:
             self.initial_volume = initial_volume
             self.lang_config = lang_config or LanguageVoiceConfig()
             self._voice_map: Dict[str, List[Dict[str, str]]] = self.lang_config.VOICE_MAP
-            self.current_theme = "dark"
-            self.recorder_state = "idle"  # "idle" | "recording" | "paused"
+            self._init_media_state()
             self.is_streaming = False
-            self.is_muted = False
+            self._input_mode: str = "mic"  # "mic" | "speaker"
+            self._mic_devices: List[Dict] = []
+            self._speaker_devices: List[Dict] = []
+            self._output_devices: List[Dict] = []
+            self._last_device_by_mode: Dict[str, Optional[str]] = {"mic": None, "speaker": None}
+            self._last_output_device: Optional[str] = None
+            self._last_output_by_mode: Dict[str, Optional[str]] = {"mic": None, "speaker": None}
             self._init_ui()
 
         def _init_ui(self):
@@ -104,29 +116,45 @@ if PYQT6_AVAILABLE:
             main_row.setSpacing(12)
 
             # Cột Trái: Khung Micro đầu vào & Đầu ra / Mic ảo
-            self.audio_group = QFrame(self)
+            self.audio_group = SimpleCardWidget(self)
             self.audio_group.setObjectName("audioGroupBox")
             audio_layout = QVBoxLayout(self.audio_group)
             audio_layout.setContentsMargins(10, 8, 10, 8)
-            audio_layout.setSpacing(5)
+            audio_layout.setSpacing(4)
 
             mic_hdr = QHBoxLayout()
             mic_hdr.setContentsMargins(0, 0, 0, 0)
-            self.lbl_mic = CaptionLabel("MICRO ĐẦU VÀO:")
-            self.lbl_mic.setFont(f_label)
+            self.lbl_input_mode = CaptionLabel("NGUỒN THU ÂM THANH (M2):")
+            self.lbl_input_mode.setFont(f_label)
             self.btn_refresh_devices = TransparentToolButton(FIF.SYNC)
             self.btn_refresh_devices.setFixedSize(TOOL_BTN_SIZE, TOOL_BTN_SIZE)
-            self.btn_refresh_devices.setToolTip("Quét lại thiết bị Microphone & PipeWire (F5)")
+            self.btn_refresh_devices.setToolTip("Quét lại thiết bị Microphone, Loa & PipeWire (F5)")
             self.btn_refresh_devices.clicked.connect(self.refresh_devices_clicked.emit)
-            mic_hdr.addWidget(self.lbl_mic)
+            mic_hdr.addWidget(self.lbl_input_mode)
             mic_hdr.addStretch()
             mic_hdr.addWidget(self.btn_refresh_devices)
             audio_layout.addLayout(mic_hdr)
 
+            self.cb_input_mode = ComboBox()
+            self.cb_input_mode.setFont(f_ctrl)
+            self.cb_input_mode.setFixedHeight(CTRL_HEIGHT)
+            self.cb_input_mode.addItem("Microphone (Mic / AEC)", userData="mic")
+            self.cb_input_mode.addItem("Âm thanh từ Loa (Zoom, Teams, Web)", userData="speaker")
+            self.cb_input_mode.setToolTip(
+                "Chọn nguồn thu âm thanh: Microphone thật hoặc luồng âm thanh máy tính "
+                "(tự chuyển âm thanh vào App dịch rồi phát ra Loa M8)"
+            )
+            self.cb_input_mode.currentIndexChanged.connect(self._on_input_mode_changed)
+            audio_layout.addWidget(self.cb_input_mode)
+
+            self.lbl_mic = CaptionLabel("THIẾT BỊ MICROPHONE:")
+            self.lbl_mic.setFont(f_label)
+            audio_layout.addWidget(self.lbl_mic)
+
             self.cb_mic = ComboBox()
             self.cb_mic.setFont(f_ctrl)
             self.cb_mic.setFixedHeight(CTRL_HEIGHT)
-            self.cb_mic.currentIndexChanged.connect(self._emit_settings_changed)
+            self.cb_mic.currentIndexChanged.connect(self._on_input_device_changed)
             audio_layout.addWidget(self.cb_mic)
 
             self.lbl_sink = CaptionLabel("ĐẦU RA / MIC ẢO PIPEWIRE:")
@@ -136,7 +164,8 @@ if PYQT6_AVAILABLE:
             self.cb_sink = ComboBox()
             self.cb_sink.setFont(f_ctrl)
             self.cb_sink.setFixedHeight(CTRL_HEIGHT)
-            self.cb_sink.currentIndexChanged.connect(self._emit_settings_changed)
+            self.cb_sink.setToolTip("Khuyến nghị chọn Virtual Mic Sink để đẩy bản dịch sang ứng dụng khác, hoặc chọn Loa/Tai nghe để nghe trực tiếp")
+            self.cb_sink.currentIndexChanged.connect(self._on_output_device_changed)
             audio_layout.addWidget(self.cb_sink)
             audio_layout.addStretch(1)
 
@@ -168,6 +197,7 @@ if PYQT6_AVAILABLE:
             self.cb_src = ComboBox()
             self.cb_src.setFont(f_ctrl)
             self.cb_src.setFixedHeight(CTRL_HEIGHT)
+            self.cb_src.setToolTip("Chọn ngôn ngữ nguồn cần nhận diện giọng nói")
             self.cb_src.currentIndexChanged.connect(self._on_src_changed)
 
             self.btn_swap = TransparentToolButton(FIF.SYNC)
@@ -191,6 +221,7 @@ if PYQT6_AVAILABLE:
             self.cb_tgt = ComboBox()
             self.cb_tgt.setFont(f_ctrl)
             self.cb_tgt.setFixedHeight(CTRL_HEIGHT)
+            self.cb_tgt.setToolTip("Chọn ngôn ngữ đích cần dịch và phát giọng nói")
             self.cb_tgt.currentIndexChanged.connect(self._on_tgt_changed)
             tgt_cell.addWidget(self.cb_tgt)
             grid.addLayout(tgt_cell, 0, 1)
@@ -206,6 +237,7 @@ if PYQT6_AVAILABLE:
             self.cb_asr_model = ComboBox()
             self.cb_asr_model.setFont(f_ctrl)
             self.cb_asr_model.setFixedHeight(CTRL_HEIGHT)
+            self.cb_asr_model.setToolTip("Chọn mô hình nhận diện giọng nói đầu vào (ASR)")
             self.cb_asr_model.addItem("Tự động (Tối ưu theo ngôn ngữ)", userData="auto")
             self.cb_asr_model.addItem("Sherpa Zipformer (Tiếng Việt)", userData="sherpa_zipformer")
             self.cb_asr_model.addItem("Sherpa Zipformer (Tiếng Anh)", userData="sherpa_zipformer_en")
@@ -225,25 +257,14 @@ if PYQT6_AVAILABLE:
             self.lbl_mt = CaptionLabel("DỊCH VĂN BẢN (TRANSLATOR):")
             self.lbl_mt.setFont(f_label)
 
-            self.btn_download_model = TransparentToolButton(FIF.DOWNLOAD)
-            self.btn_download_model.setFixedSize(TOOL_BTN_SIZE, TOOL_BTN_SIZE)
-            self.btn_download_model.setToolTip("Mở trình quản lý cài đặt gói ngôn ngữ & mô hình AI")
-            self.btn_download_model.clicked.connect(self._on_download_model_clicked)
-
-            self.btn_cloud_config = TransparentToolButton(FIF.SETTING)
-            self.btn_cloud_config.setFixedSize(TOOL_BTN_SIZE, TOOL_BTN_SIZE)
-            self.btn_cloud_config.setToolTip("Cấu hình API Đám Mây (DeepL, Google Cloud, ElevenLabs)")
-            self.btn_cloud_config.clicked.connect(self.cloud_config_requested.emit)
-
             mt_hdr.addWidget(self.lbl_mt)
             mt_hdr.addStretch()
-            mt_hdr.addWidget(self.btn_download_model)
-            mt_hdr.addWidget(self.btn_cloud_config)
             mt_cell.addLayout(mt_hdr)
 
             self.cb_mt_model = ComboBox()
             self.cb_mt_model.setFont(f_ctrl)
             self.cb_mt_model.setFixedHeight(CTRL_HEIGHT)
+            self.cb_mt_model.setToolTip("Chọn bộ dịch văn bản từ ngôn ngữ nguồn sang ngôn ngữ đích (Translator)")
             self.cb_mt_model.addItem("Argos Translate (Mặc định Offline - Hỗ trợ bắc cầu)", userData="argos")
             self.cb_mt_model.addItem("Tự động (Cache ➔ Argos ➔ Offline ➔ Cloud)", userData="auto")
             self.cb_mt_model.addItem("MarianMT / OPUS-MT (CT2 INT8 Offline)", userData="marian_ct2")
@@ -268,6 +289,7 @@ if PYQT6_AVAILABLE:
             self.cb_tts_model = ComboBox()
             self.cb_tts_model.setFont(f_ctrl)
             self.cb_tts_model.setFixedHeight(CTRL_HEIGHT)
+            self.cb_tts_model.setToolTip("Chọn mô hình tổng hợp giọng nói đầu ra (TTS)")
             self.cb_tts_model.currentIndexChanged.connect(self._on_tts_model_changed)
             tts_cell.addWidget(self.cb_tts_model)
             grid.addLayout(tts_cell, 2, 0)
@@ -287,6 +309,7 @@ if PYQT6_AVAILABLE:
             self.cb_voice = ComboBox()
             self.cb_voice.setFont(f_ctrl)
             self.cb_voice.setFixedHeight(CTRL_HEIGHT)
+            self.cb_voice.setToolTip("Chọn giọng đọc đầu ra (Voice)")
             self.cb_voice.currentIndexChanged.connect(self._emit_settings_changed)
 
             self.btn_test_voice = TransparentToolButton(FIF.VOLUME)
@@ -324,71 +347,54 @@ if PYQT6_AVAILABLE:
 
             self.btn_start = PrimaryToolButton(FIF.PLAY, self)
             self.btn_start.clicked.connect(self._on_start_clicked)
-            self.btn_start.hide()
 
-            self.btn_stop = ToolButton(get_stop_icon(), self)
-            self.btn_stop.setEnabled(False)
-            self.btn_stop.clicked.connect(self._on_stop_clicked)
-            self.btn_stop.hide()
+            self.btn_record = ToolButton(get_record_idle_icon(), self)
+            self.btn_record.clicked.connect(self._on_record_clicked)
+
+            self.btn_record_stop = ToolButton(get_record_stop_icon(), self)
+            self.btn_record_stop.setEnabled(False)
+            self.btn_record_stop.clicked.connect(self.record_stop_clicked.emit)
+
+            self.btn_stop = self.btn_record_stop
 
             self.btn_mute = ToolButton(FIF.MICROPHONE, self)
             self.btn_mute.clicked.connect(self.mute_clicked.emit)
-            self.btn_mute.hide()
 
             self.btn_save = ToolButton(FIF.SAVE, self)
             self.btn_save.clicked.connect(self.save_record_clicked.emit)
-            self.btn_save.hide()
 
             self.btn_toggle = self.btn_start
             self.btn_clear = PushButton(FIF.DELETE, "Xóa", self)
             self.btn_clear.setFont(f_btn)
             self.btn_clear.clicked.connect(self.clear_clicked.emit)
-            self.btn_clear.hide()
 
             self.btn_theme = PushButton(FIF.BRUSH, "Giao diện: Tối", self)
             self.btn_theme.setFont(f_btn)
-            self.btn_theme.hide()
             self.btn_theme_toggle = self.btn_theme
+
+            # Đánh dấu các stub tương thích ngược không nằm trong layout để không bao giờ tự hiện lên góc (0, 0)
+            for _stub in (
+                self.btn_start,
+                self.btn_record,
+                self.btn_record_stop,
+                self.btn_mute,
+                self.btn_save,
+                self.btn_clear,
+                self.btn_theme,
+            ):
+                _stub.setProperty("_hidden_stub", True)
+                _stub.hide()
 
             self.update_supported_languages(preserve_selection=False)
             self.set_theme("dark")
-
-        def _on_start_clicked(self):
-            if self.recorder_state == "idle":
-                self.start_clicked.emit()
-            elif self.recorder_state == "recording":
-                self.pause_clicked.emit()
-            elif self.recorder_state == "paused":
-                self.resume_clicked.emit()
 
         def _on_stop_clicked(self):
             self.stop_clicked.emit()
 
         def set_recorder_state(self, state: str):
             """Cập nhật trạng thái tương thích ngược trên SettingsPanel."""
-            self.recorder_state = state
-            if state == "recording":
-                self.is_streaming = True
-                self.btn_start.setText("")
-                self.btn_start.setIcon(FIF.PAUSE)
-                self.btn_start.setToolTip("Tạm dừng thu âm (Pause)")
-                self.btn_start.setEnabled(True)
-                self.btn_stop.setEnabled(True)
-            elif state == "paused":
-                self.is_streaming = True
-                self.btn_start.setText("")
-                self.btn_start.setIcon(FIF.PLAY)
-                self.btn_start.setToolTip("Tiếp tục thu âm (Resume)")
-                self.btn_start.setEnabled(True)
-                self.btn_stop.setEnabled(True)
-            else:  # idle / stopped
-                self.recorder_state = "idle"
-                self.is_streaming = False
-                self.btn_start.setText("")
-                self.btn_start.setIcon(FIF.PLAY)
-                self.btn_start.setToolTip("Bắt đầu thu âm (Start)")
-                self.btn_start.setEnabled(True)
-                self.btn_stop.setEnabled(False)
+            super().set_recorder_state(state)
+            self.is_streaming = self.recorder_state in ("recording", "paused")
 
         def set_running_state(self, is_running: bool):
             """Hàm tương thích ngược."""
@@ -401,7 +407,7 @@ if PYQT6_AVAILABLE:
 
             if hasattr(self, "audio_group") and self.audio_group:
                 self.audio_group.setStyleSheet(
-                    f"QFrame#audioGroupBox {{ "
+                    f"SimpleCardWidget#audioGroupBox {{ "
                     f"background-color: {pal['card_inner_bg']}; "
                     f"border: 1px solid {pal['border']}; "
                     f"border-radius: 8px; }}"
@@ -416,16 +422,7 @@ if PYQT6_AVAILABLE:
             if hasattr(self, "lbl_vol_val") and self.lbl_vol_val is not None:
                 self.lbl_vol_val.setStyleSheet(f"color: {pal['accent']}; font-weight: bold;")
 
-        def set_muted_state(self, is_muted: bool):
-            """Cập nhật trạng thái micro tương thích ngược."""
-            self.is_muted = is_muted
-            self.btn_mute.setText("")
-            if is_muted:
-                self.btn_mute.setIcon(FIF.MUTE)
-                self.btn_mute.setToolTip("Bật Microphone (Micro đang tắt)")
-            else:
-                self.btn_mute.setIcon(FIF.MICROPHONE)
-                self.btn_mute.setToolTip("Tắt Microphone (Micro đang bật)")
+            apply_translation_button_state(self.btn_start, self.recorder_state, self.current_theme)
 
         def _get_lang_code(self, combo: ComboBox) -> str:
             data = combo.currentData()
@@ -528,22 +525,12 @@ if PYQT6_AVAILABLE:
                 return
             tts_key = self.cb_tts_model.currentData() if hasattr(self, "cb_tts_model") else "auto"
             tgt_code = self._get_lang_code(self.cb_tgt)
-            if tts_key == "piper":
+            hint = _TTS_STATUS_HINTS.get(tts_key)
+            if hint:
+                tmpl, color = hint
                 self.lbl_tts_status.setVisible(True)
-                self.lbl_tts_status.setText(f"ℹ️ Piper TTS: Mô hình offline ONNX siêu nhẹ (<200MB RAM, RTF ~0.08x) cho {tgt_code.upper()}")
-                self.lbl_tts_status.setStyleSheet("color: #10b981; font-size: 11px;")
-            elif tts_key == "sherpa":
-                self.lbl_tts_status.setVisible(True)
-                self.lbl_tts_status.setText(f"ℹ️ Sherpa-ONNX: Động cơ C++ Offline siêu tốc (k2-fsa, RTF < 0.1x) cho {tgt_code.upper()}")
-                self.lbl_tts_status.setStyleSheet("color: #06b6d4; font-size: 11px;")
-            elif tts_key == "kokoro":
-                self.lbl_tts_status.setVisible(True)
-                self.lbl_tts_status.setText(f"ℹ️ Kokoro-82M: Giọng đọc offline tự nhiên cao cấp cho {tgt_code.upper()}")
-                self.lbl_tts_status.setStyleSheet("color: #a855f7; font-size: 11px;")
-            elif tts_key == "edge_tts":
-                self.lbl_tts_status.setVisible(True)
-                self.lbl_tts_status.setText(f"ℹ️ Edge-TTS: Giọng đọc Cloud Neural chất lượng phòng thu (Microsoft Edge) cho {tgt_code.upper()}")
-                self.lbl_tts_status.setStyleSheet("color: #38bdf8; font-size: 11px;")
+                self.lbl_tts_status.setText(tmpl.format(lang=tgt_code.upper()))
+                self.lbl_tts_status.setStyleSheet(f"color: {color}; font-size: 11px;")
             else:
                 self.lbl_tts_status.setVisible(False)
                 self.lbl_tts_status.setText("")
@@ -572,32 +559,181 @@ if PYQT6_AVAILABLE:
                 self.cb_voice.setCurrentIndex(0)
             self.cb_voice.blockSignals(False)
 
-        def reload_devices(self, input_devices: List[Dict], output_devices: List[Dict]):
-            """Cập nhật danh sách thiết bị Microphone và Output Sink."""
-            cur_mic = self.cb_mic.currentData()
-            cur_sink = self.cb_sink.currentData()
+        @staticmethod
+        def _select_combo_by_data(combo, target_data) -> bool:
+            if target_data is None:
+                return False
+            target_str = str(target_data)
+            for idx in range(combo.count()):
+                val = combo.itemData(idx)
+                if val == target_data or (val is not None and str(val) == target_str):
+                    combo.setCurrentIndex(idx)
+                    return True
+            return False
+
+        def get_input_mode(self) -> str:
+            """Trả về chế độ nguồn thu hiện tại: 'mic' hoặc 'speaker'."""
+            if hasattr(self, "cb_input_mode"):
+                data = self.cb_input_mode.currentData()
+                return "speaker" if data == "speaker" else "mic"
+            return self._input_mode
+
+        def set_preferred_devices(self, input_dev: Optional[str] = None, output_dev: Optional[str] = None):
+            """Lưu lại thiết bị ưu tiên ban đầu từ cấu hình trước khi danh sách PipeWire được nạp."""
+            if input_dev is not None:
+                self._last_device_by_mode[self._input_mode] = input_dev
+            if output_dev is not None:
+                self._last_output_device = output_dev
+                self._last_output_by_mode[self._input_mode] = output_dev
+
+        def _default_output_for_mode(self, mode: str) -> Optional[str]:
+            """Chọn đầu ra M8 mặc định phù hợp: chế độ Loa ưu tiên Loa/Tai nghe thật, chế độ Mic ưu tiên Virtual Mic Sink."""
+            if not self._output_devices:
+                return None
+            if mode == "speaker":
+                physical = [
+                    d for d in self._output_devices
+                    if not _is_virtual_translator_sink(str(d.get("name", "")))
+                ]
+                for dev in physical:
+                    if dev.get("is_default"):
+                        return dev.get("id", dev.get("name"))
+                if physical:
+                    return physical[0].get("id", physical[0].get("name"))
+            else:
+                for dev in self._output_devices:
+                    if _is_virtual_translator_sink(str(dev.get("name", ""))):
+                        return dev.get("id", dev.get("name"))
+            first = self._output_devices[0]
+            return first.get("id", first.get("name"))
+
+        def _sync_output_device_combo(self, mode: str, prefer_output: Optional[str] = None):
+            """Đồng bộ thiết bị đầu ra M8 theo chế độ hiện tại (tự chọn Loa thật khi chuyển sang chế độ Loa)."""
+            if not hasattr(self, "cb_sink") or self.cb_sink.count() == 0:
+                return
+            self.cb_sink.blockSignals(True)
+            selected = False
+            if prefer_output is not None:
+                selected = self._select_combo_by_data(self.cb_sink, prefer_output)
+            if not selected:
+                default_out = self._default_output_for_mode(mode)
+                if default_out is not None:
+                    selected = self._select_combo_by_data(self.cb_sink, default_out)
+                if not selected and self.cb_sink.count() > 0:
+                    self.cb_sink.setCurrentIndex(0)
+            self._last_output_device = self.cb_sink.currentData()
+            self._last_output_by_mode[mode] = self._last_output_device
+            self.cb_sink.blockSignals(False)
+
+        def set_input_mode(self, mode: str, device_id: Optional[str] = None, emit_signal: bool = False):
+            """Thiết lập chế độ nguồn thu ('mic' | 'speaker') và đồng bộ danh sách thiết bị."""
+            target = "speaker" if str(mode or "").strip().lower() == "speaker" else "mic"
+            prev_mode = self._input_mode
+            if prev_mode != target and hasattr(self, "cb_sink") and self.cb_sink.count() > 0:
+                self._last_output_by_mode[prev_mode] = self.cb_sink.currentData()
+            self._input_mode = target
+            if device_id is not None:
+                self._last_device_by_mode[target] = device_id
+            if hasattr(self, "cb_input_mode"):
+                self.cb_input_mode.blockSignals(True)
+                self._select_combo_by_data(self.cb_input_mode, target)
+                self.cb_input_mode.blockSignals(False)
+            self._sync_input_device_combo(prefer_device=self._last_device_by_mode.get(target))
+            self._sync_output_device_combo(mode=target, prefer_output=self._last_output_by_mode.get(target))
+            if emit_signal:
+                self._emit_settings_changed()
+
+        def _on_input_mode_changed(self):
+            prev_mode = self._input_mode
+            if hasattr(self, "cb_mic") and self.cb_mic.count() > 0:
+                self._last_device_by_mode[prev_mode] = self.cb_mic.currentData()
+            if hasattr(self, "cb_sink") and self.cb_sink.count() > 0:
+                self._last_output_by_mode[prev_mode] = self.cb_sink.currentData()
+            self._input_mode = self.get_input_mode()
+            self._sync_input_device_combo(prefer_device=self._last_device_by_mode.get(self._input_mode))
+            self._sync_output_device_combo(
+                mode=self._input_mode,
+                prefer_output=self._last_output_by_mode.get(self._input_mode),
+            )
+            self._emit_settings_changed()
+
+        def _on_input_device_changed(self):
+            if hasattr(self, "cb_mic"):
+                self._last_device_by_mode[self._input_mode] = self.cb_mic.currentData()
+            self._emit_settings_changed()
+
+        def _on_output_device_changed(self):
+            if hasattr(self, "cb_sink"):
+                self._last_output_device = self.cb_sink.currentData()
+                self._last_output_by_mode[self._input_mode] = self._last_output_device
+            self._emit_settings_changed()
+
+        def _sync_input_device_combo(self, prefer_device: Optional[str] = None):
+            """Cập nhật nhãn và danh sách thiết bị đầu vào theo chế độ 'mic' hoặc 'speaker'."""
+            if not hasattr(self, "cb_mic"):
+                return
+            mode = self.get_input_mode()
+            self._input_mode = mode
+            if hasattr(self, "lbl_mic"):
+                self.lbl_mic.setText("THIẾT BỊ LOA ĐẦU VÀO:" if mode == "speaker" else "THIẾT BỊ MICROPHONE:")
+
+            if mode == "speaker":
+                self.cb_mic.setToolTip(
+                    "Chọn Loa của máy tính để thu âm thanh (Zoom, Teams, Web) đi vào App dịch; "
+                    "App tự tách luồng và phát bản dịch ra Đầu ra M8."
+                )
+            else:
+                self.cb_mic.setToolTip("Chọn Microphone thu giọng nói (ưu tiên Echo Cancellation Source)")
 
             self.cb_mic.blockSignals(True)
             self.cb_mic.clear()
-            for dev in input_devices:
-                self.cb_mic.addItem(dev["name"], userData=dev.get("id", dev["name"]))
-            if cur_mic is not None:
-                for idx in range(self.cb_mic.count()):
-                    if self.cb_mic.itemData(idx) == cur_mic:
-                        self.cb_mic.setCurrentIndex(idx)
-                        break
+            if mode == "speaker":
+                if self._speaker_devices:
+                    for dev in self._speaker_devices:
+                        self.cb_mic.addItem(dev["name"], userData=dev.get("id", dev["name"]))
+                    self.cb_mic.addItem("Tự động (Loa mặc định hệ thống)", userData=None)
+                else:
+                    self.cb_mic.addItem("Tự động (Loa mặc định hệ thống)", userData=None)
+            else:
+                for dev in self._mic_devices:
+                    self.cb_mic.addItem(dev["name"], userData=dev.get("id", dev["name"]))
+
+            if prefer_device is not None:
+                self._select_combo_by_data(self.cb_mic, prefer_device)
+            elif self.cb_mic.count() > 0:
+                self.cb_mic.setCurrentIndex(0)
+            self._last_device_by_mode[mode] = self.cb_mic.currentData()
             self.cb_mic.blockSignals(False)
+
+        def reload_devices(
+            self,
+            input_devices: List[Dict],
+            output_devices: List[Dict],
+            speaker_devices: Optional[List[Dict]] = None,
+        ):
+            """Cập nhật danh sách thiết bị Microphone, Loa hệ thống và Output Sink."""
+            cur_mode = self.get_input_mode()
+            cur_input = self.cb_mic.currentData() if self.cb_mic.count() > 0 else self._last_device_by_mode.get(cur_mode)
+            cur_sink = self.cb_sink.currentData() if self.cb_sink.count() > 0 else (
+                self._last_output_by_mode.get(cur_mode) if self._last_output_by_mode.get(cur_mode) is not None else self._last_output_device
+            )
+
+            self._mic_devices = list(input_devices or [])
+            self._output_devices = list(output_devices or [])
+            self._speaker_devices = (
+                list(speaker_devices)
+                if speaker_devices is not None
+                else extract_speaker_input_devices(self._output_devices)
+            )
+
+            self._sync_input_device_combo(prefer_device=cur_input)
 
             self.cb_sink.blockSignals(True)
             self.cb_sink.clear()
-            for dev in output_devices:
+            for dev in self._output_devices:
                 self.cb_sink.addItem(dev["name"], userData=dev.get("id", dev["name"]))
-            if cur_sink is not None:
-                for idx in range(self.cb_sink.count()):
-                    if self.cb_sink.itemData(idx) == cur_sink:
-                        self.cb_sink.setCurrentIndex(idx)
-                        break
             self.cb_sink.blockSignals(False)
+            self._sync_output_device_combo(mode=cur_mode, prefer_output=cur_sink)
             self._emit_settings_changed()
 
         def swap_languages(self):
@@ -822,6 +958,7 @@ if PYQT6_AVAILABLE:
                 "tgt_lang": self._get_lang_code(self.cb_tgt),
                 "voice": self.cb_voice.currentData(),
                 "volume": self.initial_volume,
+                "input_mode": self.get_input_mode(),
                 "input_dev": self.cb_mic.currentData(),
                 "output_dev": self.cb_sink.currentData(),
                 "asr_engine": asr_key,

@@ -34,10 +34,14 @@ except ImportError:
     except ImportError:
         PYQT6_AVAILABLE = False
 
-from src.m1_ui.styles import THEME_PALETTE, get_theme_palette, get_scrollbar_qss
+from src.m1_ui.styles import (
+    format_duration_ms,
+    get_language_badge_name,
+    get_scrollbar_qss,
+    get_theme_palette,
+)
 
 Qt_AlignCenter = getattr(Qt.AlignmentFlag, "AlignCenter", getattr(Qt, "AlignCenter", None)) if PYQT6_AVAILABLE else None
-Qt_AlignTop = getattr(Qt.AlignmentFlag, "AlignTop", getattr(Qt, "AlignTop", None)) if PYQT6_AVAILABLE else None
 Qt_TextSelectable = getattr(
     Qt.TextInteractionFlag, "TextSelectableByMouse",
     getattr(Qt, "TextSelectableByMouse", None)
@@ -52,24 +56,22 @@ def _format_duration_ms(seconds: Optional[float]) -> str:
     if seconds is None:
         return "--"
     try:
-        val = float(seconds)
+        return format_duration_ms(float(seconds), fallback="--")
     except (TypeError, ValueError):
         return "--"
-    if val < 1.0:
-        return f"{val * 1000:.0f} ms"
-    return f"{val:.2f} s"
 
 
 if PYQT6_AVAILABLE:
     class _MessageRowWidget(QFrame):
         """Một dòng hội thoại kèm thời điểm hoàn thành và thời gian xử lý."""
 
-        def __init__(self, text: str, meta_text: str, is_error: bool = False, parent=None):
+        def __init__(self, text: str, meta_text: str, is_error: bool = False, is_live: bool = False, parent=None):
             super().__init__(parent)
             self.setObjectName("transcriptRowCard")
             self.raw_text = text or ""
             self.meta_text = meta_text or ""
             self.is_error = is_error
+            self.is_live = is_live
 
             layout = QVBoxLayout(self)
             layout.setContentsMargins(10, 8, 10, 8)
@@ -94,6 +96,22 @@ if PYQT6_AVAILABLE:
 
             self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
+        def set_content(
+            self,
+            text: str,
+            meta_text: str,
+            is_error: Optional[bool] = None,
+            is_live: Optional[bool] = None,
+        ):
+            self.raw_text = text or ""
+            self.meta_text = meta_text or ""
+            if is_error is not None:
+                self.is_error = bool(is_error)
+            if is_live is not None:
+                self.is_live = bool(is_live)
+            self.lbl_text.setText(self.raw_text)
+            self.lbl_meta.setText(self.meta_text)
+
         def height_for_width(self, card_width: int) -> int:
             """Tính chính xác chiều cao cần thiết theo chiều rộng hiện tại của hộp thoại."""
             inner_w = max(120, int(card_width) - 22)
@@ -109,14 +127,22 @@ if PYQT6_AVAILABLE:
 
         def apply_theme(self, theme_name: str):
             pal = get_theme_palette(theme_name)
-            border_color = "#ef4444" if self.is_error else pal["border"]
-            text_color = ("#f87171" if theme_name == "dark" else "#dc2626") if self.is_error else pal["text_primary"]
-            meta_color = pal["text_secondary"]
+            is_dark = (theme_name == "dark")
+            if self.is_live:
+                border_color = "#22d3ee" if is_dark else "#0284c7"
+                bg_color = "rgba(34, 211, 238, 0.08)" if is_dark else "rgba(2, 132, 199, 0.07)"
+                text_color = "#cffafe" if is_dark else "#0c4a6e"
+                meta_color = "#22d3ee" if is_dark else "#0369a1"
+            else:
+                border_color = "#ef4444" if self.is_error else pal["border"]
+                bg_color = pal["card_inner_bg"]
+                text_color = ("#f87171" if is_dark else "#dc2626") if self.is_error else pal["text_primary"]
+                meta_color = pal["text_secondary"]
 
             self.setStyleSheet(
                 f"QFrame#transcriptRowCard {{ "
-                f"background-color: {pal['card_inner_bg']}; "
-                f"border: 1px solid {border_color}; "
+                f"background-color: {bg_color}; "
+                f"border: 1px {'dashed' if self.is_live else 'solid'} {border_color}; "
                 f"border-radius: 6px; }}"
             )
             self.lbl_text.setStyleSheet(f"color: {text_color}; background: transparent; border: none;")
@@ -138,82 +164,79 @@ if PYQT6_AVAILABLE:
             self._asr_lines: List[str] = []
             self._tgt_lines: List[str] = []
             self.row_pairs: List[Tuple[_MessageRowWidget, _MessageRowWidget]] = []
+            self._live_row_pair: Optional[Tuple[_MessageRowWidget, _MessageRowWidget]] = None
+            self._committed_rows: Dict[Tuple[Optional[str], int], Tuple[int, _MessageRowWidget, _MessageRowWidget]] = {}
             self._init_ui()
+
+        def _create_transcript_card(self, title: str, default_badge: str, copy_tooltip: str, on_copy, extra_buttons=()):
+            card = CardWidget(self)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(10, 8, 10, 8)
+            card_layout.setSpacing(6)
+
+            hdr = QHBoxLayout()
+            hdr.setContentsMargins(2, 0, 2, 0)
+            hdr.setSpacing(6)
+
+            lbl_title = StrongBodyLabel(title)
+            lbl_title.setFixedHeight(26)
+            badge = QLabel(default_badge)
+            badge.setAlignment(Qt_AlignCenter)
+            badge.setFixedHeight(20)
+
+            btn_copy = TransparentToolButton(FIF.COPY)
+            btn_copy.setFixedSize(26, 26)
+            btn_copy.setToolTip(copy_tooltip)
+            btn_copy.clicked.connect(on_copy)
+
+            hdr.addWidget(lbl_title)
+            hdr.addStretch()
+            hdr.addWidget(badge)
+            for btn in extra_buttons:
+                hdr.addWidget(btn)
+            hdr.addWidget(btn_copy)
+            card_layout.addLayout(hdr)
+
+            scroll, container, list_layout = self._create_scroll_column(card)
+            card_layout.addWidget(scroll, 1)
+            return card, lbl_title, badge, btn_copy, scroll, container, list_layout
 
         def _init_ui(self):
             root_layout = QHBoxLayout(self)
             root_layout.setContentsMargins(0, 0, 0, 0)
             root_layout.setSpacing(12)
 
-            # ======================== HỘP TRÁI: KẾT QUẢ ASR ========================
-            self.asr_card = CardWidget(self)
-            asr_layout = QVBoxLayout(self.asr_card)
-            asr_layout.setContentsMargins(10, 8, 10, 8)
-            asr_layout.setSpacing(6)
-
-            asr_hdr = QHBoxLayout()
-            asr_hdr.setContentsMargins(2, 0, 2, 0)
-            asr_hdr.setSpacing(6)
-
-            self.lbl_asr_title = StrongBodyLabel("KẾT QUẢ ASR (NGUỒN)")
-            self.lbl_asr_title.setFixedHeight(26)
-            self.badge_src_lang = QLabel("TIẾNG ANH")
-            self.badge_src_lang.setAlignment(Qt_AlignCenter)
-            self.badge_src_lang.setFixedHeight(20)
-            self.btn_copy_asr = TransparentToolButton(FIF.COPY)
-            self.btn_copy_asr.setFixedSize(26, 26)
-            self.btn_copy_asr.setToolTip("Sao chép toàn bộ văn bản gốc")
-            self.btn_copy_asr.clicked.connect(self.copy_asr)
-
-            asr_hdr.addWidget(self.lbl_asr_title)
-            asr_hdr.addStretch()
-            asr_hdr.addWidget(self.badge_src_lang)
-            asr_hdr.addWidget(self.btn_copy_asr)
-            asr_layout.addLayout(asr_hdr)
-
-            self.scroll_asr, self.asr_container, self.asr_list_layout = self._create_scroll_column(self.asr_card)
-            asr_layout.addWidget(self.scroll_asr, 1)
+            (
+                self.asr_card, self.lbl_asr_title, self.badge_src_lang, self.btn_copy_asr,
+                self.scroll_asr, self.asr_container, self.asr_list_layout,
+            ) = self._create_transcript_card(
+                "KẾT QUẢ ASR (NGUỒN)", "TIẾNG ANH", "Sao chép toàn bộ văn bản gốc", self.copy_asr,
+            )
             root_layout.addWidget(self.asr_card, 1)
-
-            # ======================== HỘP PHẢI: KẾT QUẢ DỊCH ========================
-            self.tts_card = CardWidget(self)
-            tts_layout = QVBoxLayout(self.tts_card)
-            tts_layout.setContentsMargins(10, 8, 10, 8)
-            tts_layout.setSpacing(6)
-
-            tts_hdr = QHBoxLayout()
-            tts_hdr.setContentsMargins(2, 0, 2, 0)
-            tts_hdr.setSpacing(6)
-
-            self.lbl_tts_title = StrongBodyLabel("KẾT QUẢ DỊCH (ĐÍCH)")
-            self.lbl_tts_title.setFixedHeight(26)
-            self.badge_tgt_lang = QLabel("TIẾNG VIỆT")
-            self.badge_tgt_lang.setAlignment(Qt_AlignCenter)
-            self.badge_tgt_lang.setFixedHeight(20)
 
             self.btn_play_tts = TransparentToolButton(FIF.VOLUME)
             self.btn_play_tts.setFixedSize(26, 26)
             self.btn_play_tts.setToolTip("Phát lại âm thanh TTS của câu mới nhất")
 
-            self.btn_copy_tts = TransparentToolButton(FIF.COPY)
-            self.btn_copy_tts.setFixedSize(26, 26)
-            self.btn_copy_tts.setToolTip("Sao chép toàn bộ văn bản dịch")
-            self.btn_copy_tts.clicked.connect(self.copy_tgt)
-
-            tts_hdr.addWidget(self.lbl_tts_title)
-            tts_hdr.addStretch()
-            tts_hdr.addWidget(self.badge_tgt_lang)
-            tts_hdr.addWidget(self.btn_play_tts)
-            tts_hdr.addWidget(self.btn_copy_tts)
-            tts_layout.addLayout(tts_hdr)
-
-            self.scroll_tts, self.tts_container, self.tts_list_layout = self._create_scroll_column(self.tts_card)
-            tts_layout.addWidget(self.scroll_tts, 1)
+            (
+                self.tts_card, self.lbl_tts_title, self.badge_tgt_lang, self.btn_copy_tts,
+                self.scroll_tts, self.tts_container, self.tts_list_layout,
+            ) = self._create_transcript_card(
+                "KẾT QUẢ DỊCH (ĐÍCH)", "TIẾNG VIỆT", "Sao chép toàn bộ văn bản dịch", self.copy_tgt,
+                extra_buttons=(self.btn_play_tts,),
+            )
             root_layout.addWidget(self.tts_card, 1)
 
-            # Đồng bộ thanh cuộn dọc 2 bên
+            self._stick_to_bottom = True
+            self._programmatic_scroll = False
+            self._deferred_scroll_timer = QTimer(self)
+            self._deferred_scroll_timer.setSingleShot(True)
+            self._deferred_scroll_timer.timeout.connect(self._apply_stick_to_bottom_if_needed)
+            # Đồng bộ thanh cuộn dọc 2 bên và giữ auto-scroll xuống cuối khi layout cập nhật
             self.scroll_asr.verticalScrollBar().valueChanged.connect(self._on_left_scroll)
             self.scroll_tts.verticalScrollBar().valueChanged.connect(self._on_right_scroll)
+            self.scroll_asr.verticalScrollBar().rangeChanged.connect(self._on_scroll_range_changed)
+            self.scroll_tts.verticalScrollBar().rangeChanged.connect(self._on_scroll_range_changed)
 
             self.set_theme("dark")
 
@@ -236,32 +259,42 @@ if PYQT6_AVAILABLE:
             scroll.setWidget(container)
             return scroll, container, list_layout
 
-        def _on_left_scroll(self, value: int):
+        def _update_stick_to_bottom(self, sb):
+            if self._programmatic_scroll or self._syncing_scroll:
+                return
+            max_val = sb.maximum()
+            if max_val <= 0 or sb.value() >= max_val - 24:
+                self._stick_to_bottom = True
+            elif sb.value() < max_val - 60:
+                self._stick_to_bottom = False
+
+        def _sync_scroll(self, source_sb, target_sb, value: int):
+            self._update_stick_to_bottom(source_sb)
             if self._syncing_scroll:
                 return
             self._syncing_scroll = True
             try:
-                self.scroll_tts.verticalScrollBar().setValue(value)
+                target_sb.setValue(value)
             finally:
                 self._syncing_scroll = False
 
+        def _on_left_scroll(self, value: int):
+            self._sync_scroll(self.scroll_asr.verticalScrollBar(), self.scroll_tts.verticalScrollBar(), value)
+
         def _on_right_scroll(self, value: int):
-            if self._syncing_scroll:
-                return
-            self._syncing_scroll = True
-            try:
-                self.scroll_asr.verticalScrollBar().setValue(value)
-            finally:
-                self._syncing_scroll = False
+            self._sync_scroll(self.scroll_tts.verticalScrollBar(), self.scroll_asr.verticalScrollBar(), value)
 
         def _sync_row_heights(self):
             """Đảm bảo mọi cặp dòng (trái, phải) luôn có cùng chiều cao pixel."""
-            if not self.row_pairs:
+            pairs = list(self.row_pairs)
+            if self._live_row_pair is not None:
+                pairs.append(self._live_row_pair)
+            if not pairs:
                 return
             w_left = self.scroll_asr.viewport().width() - 12
             w_right = self.scroll_tts.viewport().width() - 12
             col_w = max(140, min(w_left, w_right))
-            for left_row, right_row in self.row_pairs:
+            for left_row, right_row in pairs:
                 h_l = left_row.height_for_width(col_w)
                 h_r = right_row.height_for_width(col_w)
                 target_h = max(h_l, h_r, 56)
@@ -271,11 +304,11 @@ if PYQT6_AVAILABLE:
         def resizeEvent(self, event):
             super().resizeEvent(event)
             self._sync_row_heights()
-            QTimer.singleShot(0, self._sync_row_heights)
+            QTimer.singleShot(0, self._scroll_to_bottom_synced if self._stick_to_bottom else self._sync_row_heights)
 
         def showEvent(self, event):
             super().showEvent(event)
-            QTimer.singleShot(0, self._sync_row_heights)
+            QTimer.singleShot(0, self._scroll_to_bottom_synced if self._stick_to_bottom else self._sync_row_heights)
 
         def set_theme(self, theme_name: str):
             """Cập nhật style theo theme."""
@@ -298,36 +331,155 @@ if PYQT6_AVAILABLE:
             )
             self.scroll_asr.setStyleSheet(scroll_bg)
             self.scroll_tts.setStyleSheet(scroll_bg)
-            self.scroll_asr.verticalScrollBar().setStyleSheet(sb_qss)
-            self.scroll_tts.verticalScrollBar().setStyleSheet(sb_qss)
 
             for left_row, right_row in self.row_pairs:
                 left_row.apply_theme(self.current_theme)
                 right_row.apply_theme(self.current_theme)
+            if self._live_row_pair is not None:
+                self._live_row_pair[0].apply_theme(self.current_theme)
+                self._live_row_pair[1].apply_theme(self.current_theme)
             self._sync_row_heights()
 
         def set_source_badge(self, lang_code: str):
-            name_map = {
-                "vi": "TIẾNG VIỆT", "en": "TIẾNG ANH", "zh": "TIẾNG TRUNG",
-                "ja": "TIẾNG NHẬT", "ko": "TIẾNG HÀN", "fr": "TIẾNG PHÁP",
-                "de": "TIẾNG ĐỨC", "es": "TIẾNG TÂY BAN NHA",
-                "th": "TIẾNG THÁI", "id": "TIẾNG INDO", "ru": "TIẾNG NGA"
-            }
-            text = name_map.get(lang_code.lower(), lang_code.upper())
-            self.badge_src_lang.setText(text)
+            self.badge_src_lang.setText(get_language_badge_name(lang_code))
 
         def set_target_badge(self, lang_code: str):
-            name_map = {
-                "vi": "TIẾNG VIỆT", "en": "TIẾNG ANH", "zh": "TIẾNG TRUNG",
-                "ja": "TIẾNG NHẬT", "ko": "TIẾNG HÀN", "fr": "TIẾNG PHÁP",
-                "de": "TIẾNG ĐỨC", "es": "TIẾNG TÂY BAN NHA",
-                "th": "TIẾNG THÁI", "id": "TIẾNG INDO", "ru": "TIẾNG NGA"
-            }
-            text = name_map.get(lang_code.lower(), lang_code.upper())
-            self.badge_tgt_lang.setText(text)
+            self.badge_tgt_lang.setText(get_language_badge_name(lang_code))
+
+        def _remove_live_row_pair(self):
+            if self._live_row_pair is None:
+                return
+            left_live, right_live = self._live_row_pair
+            self._live_row_pair = None
+            self.asr_list_layout.removeWidget(left_live)
+            self.tts_list_layout.removeWidget(right_live)
+            left_live.deleteLater()
+            right_live.deleteLater()
+
+        def _commit_insert_index(self) -> int:
+            # Chèn dòng tiếp theo ngay sau tất cả câu đã chốt (và phía trên dòng Live Draft + stretch đáy)
+            return len(self.row_pairs)
+
+        @staticmethod
+        def _commit_lookup_key(seg_id: Optional[int], metrics: Optional[Dict]) -> Optional[Tuple[Optional[str], int]]:
+            if seg_id is None:
+                return None
+            sess_id = (metrics or {}).get("session_id")
+            return (str(sess_id) if sess_id else None, int(seg_id))
+
+        def _find_updatable_row(self, row_key: Optional[Tuple[Optional[str], int]]):
+            if row_key is None:
+                return None
+            existing = self._committed_rows.get(row_key)
+            if existing is None:
+                return None
+            # Không ghi đè câu cũ đã hoàn tất nếu nguồn gọi không gắn session_id tái sử dụng segment_id
+            if row_key[0] is None and self._tgt_lines[existing[0]] != "":
+                return None
+            return existing
+
+        def update_live_draft(self, src_text: str, tgt_text: str = ""):
+            """Cập nhật dòng 'Đang nói (Live)' trực tiếp ở cuối cột hội thoại mà không lưu vào lịch sử chốt."""
+            clean_src = (src_text or "").strip()
+            if not clean_src:
+                self._remove_live_row_pair()
+                self._sync_row_heights()
+                if self._stick_to_bottom:
+                    QTimer.singleShot(0, self._scroll_to_bottom_synced)
+                return
+
+            right_preview = (tgt_text or "").strip() or "⏳ Đang nghe & nhận diện trực tiếp..."
+            if self._live_row_pair is None:
+                left_row = _MessageRowWidget(
+                    clean_src,
+                    "🎙 Đang nói (Live)...",
+                    is_error=False,
+                    is_live=True,
+                    parent=self.asr_container,
+                )
+                right_row = _MessageRowWidget(
+                    right_preview,
+                    "⏳ Chờ hết câu để dịch & phát M8",
+                    is_error=False,
+                    is_live=True,
+                    parent=self.tts_container,
+                )
+                left_row.apply_theme(self.current_theme)
+                right_row.apply_theme(self.current_theme)
+                insert_idx = len(self.row_pairs)
+                self.asr_list_layout.insertWidget(insert_idx, left_row)
+                self.tts_list_layout.insertWidget(insert_idx, right_row)
+                self._live_row_pair = (left_row, right_row)
+            else:
+                left_row, right_row = self._live_row_pair
+                left_row.set_content(clean_src, "🎙 Đang nói (Live)...", is_error=False, is_live=True)
+                right_row.set_content(right_preview, "⏳ Chờ hết câu để dịch & phát M8", is_error=False, is_live=True)
+
+            self._sync_row_heights()
+            QTimer.singleShot(0, self._scroll_to_bottom_synced)
+
+        def _insert_row_pair(
+            self,
+            src_line: str,
+            tgt_line: str,
+            left_text: str,
+            left_meta: str,
+            right_text: str,
+            right_meta: str,
+            right_is_error: bool,
+            row_key: Optional[Tuple[Optional[str], int]],
+        ):
+            line_idx = len(self._asr_lines)
+            self._asr_lines.append(src_line)
+            self._tgt_lines.append(tgt_line)
+
+            left_row = _MessageRowWidget(left_text, left_meta, is_error=False, parent=self.asr_container)
+            right_row = _MessageRowWidget(right_text, right_meta, is_error=right_is_error, parent=self.tts_container)
+            left_row.apply_theme(self.current_theme)
+            right_row.apply_theme(self.current_theme)
+
+            insert_idx = self._commit_insert_index()
+            self.asr_list_layout.insertWidget(insert_idx, left_row)
+            self.tts_list_layout.insertWidget(insert_idx, right_row)
+
+            self.row_pairs.append((left_row, right_row))
+            if row_key is not None:
+                self._committed_rows[row_key] = (line_idx, left_row, right_row)
+
+        def commit_live_sentence(self, commit_id: int, src: str, metrics: Optional[Dict] = None):
+            """Chốt cố định câu ASR nguồn theo (session_id, commit_id), chờ M5/M6 cập nhật bản dịch."""
+            clean_src = (src or "").strip()
+            if not clean_src:
+                return
+            m = metrics or {}
+            completed_at = m.get("completed_at") or datetime.now().strftime("%H:%M:%S")
+            left_meta = f"🕒 {completed_at}  •  ASR: {_format_duration_ms(m.get('asr_duration'))}"
+
+            row_key = self._commit_lookup_key(commit_id, m)
+            existing = self._find_updatable_row(row_key)
+            if existing is not None:
+                idx, left_row, _ = existing
+                self._asr_lines[idx] = clean_src
+                left_row.set_content(clean_src, left_meta, is_error=False, is_live=False)
+                left_row.apply_theme(self.current_theme)
+            else:
+                self._insert_row_pair(
+                    src_line=clean_src,
+                    tgt_line="",
+                    left_text=clean_src,
+                    left_meta=left_meta,
+                    right_text="⏳ Đang dịch...",
+                    right_meta=f"🕒 {completed_at}  •  Đang xử lý M5...",
+                    right_is_error=False,
+                    row_key=row_key,
+                )
+
+            self._stick_to_bottom = True
+            self._sync_row_heights()
+            QTimer.singleShot(0, self._scroll_to_bottom_synced)
 
         def append_transcript(self, src: str, tgt: str = "", metrics: Optional[Dict] = None):
-            """Thêm 1 cặp dòng (kết quả ASR bên trái, kết quả dịch bên phải) kèm thời gian xử lý."""
+            """Thêm 1 cặp dòng (kết quả ASR bên trái, kết quả dịch bên phải) hoặc hoàn tất dòng đã commit theo segment_id."""
             m = metrics or {}
             completed_at = m.get("completed_at") or datetime.now().strftime("%H:%M:%S")
 
@@ -335,9 +487,6 @@ if PYQT6_AVAILABLE:
             tgt_text = (tgt or "").strip()
             if not src_text and not tgt_text:
                 return
-
-            self._asr_lines.append(src_text)
-            self._tgt_lines.append(tgt_text)
 
             asr_dur = m.get("asr_duration")
             mt_dur = m.get("trans_duration")
@@ -358,68 +507,105 @@ if PYQT6_AVAILABLE:
             has_right_error = bool(mt_err or tts_err or not tgt_text)
             display_tgt = tgt_text if tgt_text else (f"[Lỗi dịch: {mt_err}]" if mt_err else "(Chưa có bản dịch)")
 
-            left_row = _MessageRowWidget(src_text or "(Trống)", left_meta, is_error=False, parent=self.asr_container)
-            right_row = _MessageRowWidget(display_tgt, right_meta, is_error=has_right_error, parent=self.tts_container)
+            row_key = self._commit_lookup_key(m.get("segment_id"), m)
+            existing = self._find_updatable_row(row_key)
+            if existing is not None:
+                idx, left_row, right_row = existing
+                self._asr_lines[idx] = src_text or self._asr_lines[idx]
+                self._tgt_lines[idx] = tgt_text
+                left_row.set_content(self._asr_lines[idx] or "(Trống)", left_meta, is_error=False, is_live=False)
+                right_row.set_content(display_tgt, right_meta, is_error=has_right_error, is_live=False)
+                left_row.apply_theme(self.current_theme)
+                right_row.apply_theme(self.current_theme)
+            else:
+                self._insert_row_pair(
+                    src_line=src_text,
+                    tgt_line=tgt_text,
+                    left_text=src_text or "(Trống)",
+                    left_meta=left_meta,
+                    right_text=display_tgt,
+                    right_meta=right_meta,
+                    right_is_error=has_right_error,
+                    row_key=row_key,
+                )
 
-            left_row.apply_theme(self.current_theme)
-            right_row.apply_theme(self.current_theme)
-
-            # Chèn ngay trước stretch item cuối cùng
-            insert_idx_l = max(0, self.asr_list_layout.count() - 1)
-            insert_idx_r = max(0, self.tts_list_layout.count() - 1)
-            self.asr_list_layout.insertWidget(insert_idx_l, left_row)
-            self.tts_list_layout.insertWidget(insert_idx_r, right_row)
-
-            self.row_pairs.append((left_row, right_row))
+            self._stick_to_bottom = True
             self._sync_row_heights()
             QTimer.singleShot(0, self._scroll_to_bottom_synced)
 
-        def _scroll_to_bottom_synced(self):
-            self._sync_row_heights()
+        def _apply_scroll_to_bottom(self):
             sb_l = self.scroll_asr.verticalScrollBar()
             sb_r = self.scroll_tts.verticalScrollBar()
-            sb_l.setValue(sb_l.maximum())
-            sb_r.setValue(sb_r.maximum())
+            self._syncing_scroll = True
+            self._programmatic_scroll = True
+            try:
+                sb_l.setValue(sb_l.maximum())
+                sb_r.setValue(sb_r.maximum())
+            finally:
+                self._programmatic_scroll = False
+                self._syncing_scroll = False
 
-        def set_transcripts(self, src: str, tgt: str = ""):
-            self.clear()
-            if src or tgt:
-                self.append_transcript(src, tgt)
+        def _relayout_columns(self, update_scroll_geometry: bool = False):
+            self._sync_row_heights()
+            for sa in (self.scroll_asr, self.scroll_tts):
+                w = sa.widget()
+                if w is not None:
+                    lay = w.layout()
+                    if lay is not None:
+                        lay.activate()
+                    w.adjustSize()
+                if update_scroll_geometry:
+                    sa.updateGeometry()
+
+        def _apply_stick_to_bottom_if_needed(self):
+            if self._stick_to_bottom:
+                self._relayout_columns(update_scroll_geometry=False)
+                self._apply_scroll_to_bottom()
+
+        def _on_scroll_range_changed(self, _min_val: int, max_val: int):
+            if max_val <= 0:
+                self._stick_to_bottom = True
+                return
+            if self._stick_to_bottom:
+                self._apply_scroll_to_bottom()
+                self._deferred_scroll_timer.start(0)
+
+        def _scroll_to_bottom_synced(self):
+            self._relayout_columns(update_scroll_geometry=True)
+            if self._stick_to_bottom:
+                self._apply_scroll_to_bottom()
+                self._deferred_scroll_timer.start(25)
 
         def clear(self):
             """Xóa toàn bộ lịch sử các dòng hội thoại."""
+            self._stick_to_bottom = True
+            self._remove_live_row_pair()
             for left_row, right_row in self.row_pairs:
                 self.asr_list_layout.removeWidget(left_row)
                 self.tts_list_layout.removeWidget(right_row)
                 left_row.deleteLater()
                 right_row.deleteLater()
             self.row_pairs.clear()
+            self._committed_rows.clear()
             self._asr_lines.clear()
             self._tgt_lines.clear()
 
-        def copy_asr(self):
-            text = self.get_asr_text()
+        def _copy_text(self, text: str, content_msg: str):
             if text and QApplication.clipboard():
                 QApplication.clipboard().setText(text)
                 InfoBar.success(
                     title="Đã sao chép",
-                    content="Nội dung ASR (Văn bản gốc) đã được lưu vào clipboard.",
+                    content=content_msg,
                     orient=Qt.Orientation.Horizontal if hasattr(Qt, "Orientation") else Qt.Horizontal,
                     isClosable=True, position=InfoBarPosition.TOP_RIGHT, duration=1500,
-                    parent=self.window()
+                    parent=self.window(),
                 )
 
+        def copy_asr(self):
+            self._copy_text(self.get_asr_text(), "Nội dung ASR (Văn bản gốc) đã được lưu vào clipboard.")
+
         def copy_tgt(self):
-            text = self.get_tts_text()
-            if text and QApplication.clipboard():
-                QApplication.clipboard().setText(text)
-                InfoBar.success(
-                    title="Đã sao chép",
-                    content="Nội dung Kết quả dịch đã được lưu vào clipboard.",
-                    orient=Qt.Orientation.Horizontal if hasattr(Qt, "Orientation") else Qt.Horizontal,
-                    isClosable=True, position=InfoBarPosition.TOP_RIGHT, duration=1500,
-                    parent=self.window()
-                )
+            self._copy_text(self.get_tts_text(), "Nội dung Kết quả dịch đã được lưu vào clipboard.")
 
         def get_asr_text(self) -> str:
             return "\n".join(line for line in self._asr_lines if line).strip()

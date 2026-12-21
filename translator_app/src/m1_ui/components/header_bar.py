@@ -4,55 +4,60 @@ Sử dụng PyQt6 và PyQt6-Fluent-Widgets (CardWidget, StrongBodyLabel, Caption
 """
 
 try:
-    from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QSizePolicy, QFrame
+    from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QSizePolicy
     from PyQt6.QtCore import Qt, pyqtSignal as Signal, QSize
     from qfluentwidgets import (
-        CardWidget, StrongBodyLabel, CaptionLabel,
+        CardWidget, StrongBodyLabel, CaptionLabel, VerticalSeparator,
         PrimaryToolButton, ToolButton, FluentIcon as FIF
     )
     PYQT6_AVAILABLE = True
 except ImportError:
     try:
-        from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QSizePolicy, QFrame
+        from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QSizePolicy
         from PySide6.QtCore import Qt, Signal, QSize
         from qfluentwidgets import (
-            CardWidget, StrongBodyLabel, CaptionLabel,
+            CardWidget, StrongBodyLabel, CaptionLabel, VerticalSeparator,
             PrimaryToolButton, ToolButton, FluentIcon as FIF
         )
         PYQT6_AVAILABLE = True
     except ImportError:
         PYQT6_AVAILABLE = False
 
-from src.m1_ui.styles import (
-    THEME_PALETTE,
-    get_theme_palette,
-    resolve_status_appearance,
-    get_alert_badge_qss,
+from typing import Optional
+
+from src.m1_ui.components.media_controls import (
+    MediaControlsMixin,
+    get_record_idle_icon,
+    get_record_stop_icon,
+    create_record_timer_badge,
+    apply_translation_button_state,
+    apply_audio_record_controls,
+    attach_context_menu_policy,
 )
-from src.m1_ui.components.settings_panel import get_stop_icon
 
 Qt_AlignCenter = getattr(Qt.AlignmentFlag, "AlignCenter", getattr(Qt, "AlignCenter", None))
-Qt_FrameVLine = getattr(QFrame.Shape, "VLine", getattr(QFrame, "VLine", None))
 
 if PYQT6_AVAILABLE:
-    class HeaderBar(QWidget):
+    class HeaderBar(MediaControlsMixin, QWidget):
         """Thanh trạng thái hoạt động, cảnh báo lỗi/chậm và cụm nút điều khiển trên cùng một dòng."""
         start_clicked = Signal()
         pause_clicked = Signal()
         resume_clicked = Signal()
         stop_clicked = Signal()
+        record_start_clicked = Signal()
+        record_pause_clicked = Signal()
+        record_resume_clicked = Signal()
+        record_stop_clicked = Signal()
         mute_clicked = Signal()
         save_record_clicked = Signal()
         clear_clicked = Signal()
 
         def __init__(self, parent=None):
             super().__init__(parent)
-            self.current_theme = "dark"
-            self._last_state_type = "normal"
-            self.recorder_state = "idle"
-            self.is_muted = False
-            self._alert_message = ""
-            self._alert_level = ""
+            self._init_media_state()
+            self._media_compact_timer = False
+            self._status_dot_px = 13
+            self._alert_max_len = 64
             self._init_ui()
 
         def _init_ui(self):
@@ -86,6 +91,8 @@ if PYQT6_AVAILABLE:
 
             # Nhãn cảnh báo xử lý chậm / lỗi đặt ngay cạnh trạng thái
             self.lbl_alert = QLabel("")
+            self.lbl_alert.setObjectName("alertBadge")
+            self.lbl_alert.setProperty("_dynamic_tooltip", True)
             self.lbl_alert.setAlignment(Qt_AlignCenter)
             self.lbl_alert.setFixedHeight(22)
             self.lbl_alert.setMaximumWidth(420)
@@ -105,11 +112,12 @@ if PYQT6_AVAILABLE:
             self.badge_pipewire.hide()
             self.badge_engine = self.badge_pipewire
 
-            # Đường phân cách nhẹ giữa phần trạng thái và cụm nút action
-            self.divider = QFrame(self.bar_card)
-            if Qt_FrameVLine is not None:
-                self.divider.setFrameShape(Qt_FrameVLine)
-            self.divider.setFixedWidth(1)
+            # Đồng hồ hiển thị thời gian ghi âm đặt nổi bật ngay trước đường phân cách
+            self.lbl_record_timer = create_record_timer_badge(self.bar_card, compact=False)
+            bar_layout.addWidget(self.lbl_record_timer)
+
+            # Đường phân cách chuẩn Fluent giữa phần trạng thái và cụm nút action
+            self.divider = VerticalSeparator(self.bar_card)
             self.divider.setFixedHeight(20)
             bar_layout.addWidget(self.divider)
 
@@ -118,27 +126,35 @@ if PYQT6_AVAILABLE:
             ICON_SIZE = QSize(16, 16)
 
             self.btn_start = PrimaryToolButton(FIF.PLAY, self.bar_card)
-            self.btn_start.setToolTip("Bắt đầu thu âm (Start)")
+            self.btn_start.setToolTip("Bắt đầu dịch (Start)")
             self.btn_start.clicked.connect(self._on_start_clicked)
+            attach_context_menu_policy(self.btn_start, self._on_start_context_menu)
 
-            self.btn_stop = ToolButton(get_stop_icon(), self.bar_card)
-            self.btn_stop.setToolTip("Dừng hẳn bản ghi hiện tại và tạo bản ghi mới (Stop)")
-            self.btn_stop.setEnabled(False)
-            self.btn_stop.clicked.connect(self.stop_clicked.emit)
+            self.btn_record = ToolButton(get_record_idle_icon(), self.bar_card)
+            self.btn_record.clicked.connect(self._on_record_clicked)
+            attach_context_menu_policy(self.btn_record, self._on_record_context_menu)
+
+            self.btn_record_stop = ToolButton(get_record_stop_icon(), self.bar_card)
+            self.btn_record_stop.setProperty("_dynamic_tooltip", True)
+            self.btn_record_stop.setToolTip("Dừng hẳn & lưu đoạn ghi âm (.wav)")
+            self.btn_record_stop.clicked.connect(self.record_stop_clicked.emit)
+            self.btn_record_stop.hide()
+
+            self.btn_stop = self.btn_record_stop
 
             self.btn_mute = ToolButton(FIF.MICROPHONE, self.bar_card)
             self.btn_mute.setToolTip("Tắt Microphone (Micro đang bật)")
             self.btn_mute.clicked.connect(self.mute_clicked.emit)
 
             self.btn_save = ToolButton(FIF.SAVE, self.bar_card)
-            self.btn_save.setToolTip("Lưu lại bản ghi nhật ký âm thanh & văn bản (Ctrl+S)")
+            self.btn_save.setToolTip("Lưu nhật ký văn bản & tóm tắt (Ctrl+S)")
             self.btn_save.clicked.connect(self.save_record_clicked.emit)
 
             self.btn_clear = ToolButton(FIF.DELETE, self.bar_card)
             self.btn_clear.setToolTip("Xóa toàn bộ lịch sử hội thoại")
             self.btn_clear.clicked.connect(self.clear_clicked.emit)
 
-            for btn in (self.btn_start, self.btn_stop, self.btn_mute, self.btn_save, self.btn_clear):
+            for btn in (self.btn_start, self.btn_record, self.btn_record_stop, self.btn_mute, self.btn_save, self.btn_clear):
                 btn.setFixedSize(BTN_SIZE + 4, BTN_SIZE)
                 btn.setIconSize(ICON_SIZE)
                 bar_layout.addWidget(btn)
@@ -147,100 +163,22 @@ if PYQT6_AVAILABLE:
             layout.addWidget(self.bar_card)
 
             self.set_theme("dark")
-
-        def _on_start_clicked(self):
-            if self.recorder_state == "idle":
-                self.start_clicked.emit()
-            elif self.recorder_state == "recording":
-                self.pause_clicked.emit()
-            elif self.recorder_state == "paused":
-                self.resume_clicked.emit()
-
-        def set_recorder_state(self, state: str):
-            """Cập nhật trạng thái cụm nút Start/Pause/Stop."""
-            self.recorder_state = state
-            if state == "recording":
-                self.btn_start.setIcon(FIF.PAUSE)
-                self.btn_start.setToolTip("Tạm dừng thu âm (Pause)")
-                self.btn_start.setEnabled(True)
-                self.btn_stop.setEnabled(True)
-            elif state == "paused":
-                self.btn_start.setIcon(FIF.PLAY)
-                self.btn_start.setToolTip("Tiếp tục thu âm (Resume)")
-                self.btn_start.setEnabled(True)
-                self.btn_stop.setEnabled(True)
-            else:
-                self.recorder_state = "idle"
-                self.btn_start.setIcon(FIF.PLAY)
-                self.btn_start.setToolTip("Bắt đầu thu âm (Start)")
-                self.btn_start.setEnabled(True)
-                self.btn_stop.setEnabled(False)
-
-        def set_muted_state(self, is_muted: bool):
-            """Cập nhật icon và tooltip nút Mute."""
-            self.is_muted = is_muted
-            if is_muted:
-                self.btn_mute.setIcon(FIF.MUTE)
-                self.btn_mute.setToolTip("Bật Microphone (Micro đang tắt)")
-            else:
-                self.btn_mute.setIcon(FIF.MICROPHONE)
-                self.btn_mute.setToolTip("Tắt Microphone (Micro đang bật)")
+            self.set_audio_record_state("idle", 0.0)
 
         def set_theme(self, theme_name: str):
             """Cập nhật style theo theme."""
             self.current_theme = theme_name.lower()
-            pal = get_theme_palette(self.current_theme)
-            self.divider.setStyleSheet(f"background-color: {pal['border']}; border: none;")
+            apply_translation_button_state(self.btn_start, self.recorder_state, self.current_theme)
+            apply_audio_record_controls(
+                self.btn_record,
+                self.btn_record_stop,
+                self.lbl_record_timer,
+                self.audio_record_state,
+                elapsed_sec=self._audio_record_elapsed,
+                theme_name=self.current_theme,
+                compact=False,
+            )
             saved_alert, saved_level = self._alert_message, self._alert_level
-            self.set_status(self.lbl_status_text.text(), self._last_state_type)
+            self.set_status(self._status_raw_text, self._last_state_type)
             if saved_alert:
                 self.set_alert(saved_alert, saved_level)
-
-        def _apply_alert_style(self):
-            self.lbl_alert.setStyleSheet(get_alert_badge_qss(self._alert_level, self.current_theme))
-
-        def set_alert(self, message: str, level: str = "warning"):
-            """Hiển thị cảnh báo xử lý chậm hoặc lỗi ngay cạnh phần trạng thái."""
-            msg = (message or "").strip()
-            if not msg:
-                self.clear_alert()
-                return
-            self._alert_message = msg
-            self._alert_level = "error" if level == "error" else "warning"
-            display_msg = msg if msg.startswith("⚠") else f"⚠ {msg}"
-            if len(display_msg) > 64:
-                display_msg = display_msg[:61].rstrip() + "..."
-            self.lbl_alert.setText(display_msg)
-            self.lbl_alert.setToolTip(msg)
-            self._apply_alert_style()
-            self.lbl_alert.show()
-
-        def clear_alert(self):
-            """Ẩn nhãn cảnh báo khi hoạt động trở lại bình thường."""
-            self._alert_message = ""
-            self._alert_level = ""
-            self.lbl_alert.setText("")
-            self.lbl_alert.setToolTip("")
-            self.lbl_alert.hide()
-
-        def set_latency_p90(self, p90_val):
-            """Hàm no-op giữ tương thích ngược (đã bỏ hiển thị P90 trên HeaderBar)."""
-            pass
-
-        def set_latency_p95(self, p95_val):
-            """Hàm no-op giữ tương thích ngược."""
-            pass
-
-        def reset_latency(self):
-            """Hàm no-op giữ tương thích ngược."""
-            pass
-
-        def set_status(self, text: str, state_type: str = "normal"):
-            """Cập nhật văn bản, màu sắc trạng thái và đồng bộ lỗi sang nhãn cạnh trạng thái."""
-            self._last_state_type = state_type or "normal"
-            info = resolve_status_appearance(text, self._last_state_type, self.current_theme)
-            if info["error_detail"]:
-                self.set_alert(info["error_detail"], "error")
-            self.lbl_status_text.setText(info["display_status"])
-            self.lbl_status_dot.setStyleSheet(f"color: {info['dot_color']}; font-size: 13px;")
-            self.lbl_status_text.setStyleSheet(f"color: {info['text_color']};")

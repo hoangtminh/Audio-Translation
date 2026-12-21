@@ -15,11 +15,12 @@ from typing import Dict, List, Optional, Set, Tuple
 try:
     from PyQt6.QtWidgets import (
         QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QWidget, QTabWidget,
-        QScrollArea, QFrame, QLabel, QSizePolicy
+        QLabel, QSizePolicy
     )
     from PyQt6.QtCore import Qt, QThread, pyqtSignal as Signal, QTimer
     from PyQt6.QtGui import QFont
     from qfluentwidgets import (
+        CardWidget, SimpleCardWidget, InfoBadge, VerticalSeparator, SingleDirectionScrollArea,
         SubtitleLabel, StrongBodyLabel, CaptionLabel, BodyLabel,
         LineEdit, ComboBox, PrimaryPushButton, PushButton,
         ProgressBar, FluentIcon as FIF
@@ -29,11 +30,12 @@ except ImportError:
     try:
         from PySide6.QtWidgets import (
             QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QWidget, QTabWidget,
-            QScrollArea, QFrame, QLabel, QSizePolicy
+            QLabel, QSizePolicy
         )
         from PySide6.QtCore import Qt, QThread, Signal, QTimer
         from PySide6.QtGui import QFont
         from qfluentwidgets import (
+            CardWidget, SimpleCardWidget, InfoBadge, VerticalSeparator, SingleDirectionScrollArea,
             SubtitleLabel, StrongBodyLabel, CaptionLabel, BodyLabel,
             LineEdit, ComboBox, PrimaryPushButton, PushButton,
             ProgressBar, FluentIcon as FIF
@@ -56,13 +58,13 @@ from src.core.secret_manager import SecretManager
 from src.m1_ui.styles import (
     apply_fluent_theme_overrides,
     get_scrollbar_qss,
+    get_tab_widget_qss,
     get_theme_palette,
+    install_fluent_tooltips,
 )
 
 
 if PYQT6_AVAILABLE:
-    Qt_NoFrame = getattr(QFrame.Shape, "NoFrame", getattr(QFrame, "NoFrame", None))
-    Qt_Horizontal = getattr(Qt.Orientation, "Horizontal", getattr(Qt, "Horizontal", None))
     Qt_RichText = getattr(Qt.TextFormat, "RichText", getattr(Qt, "RichText", None))
     Font_Bold = getattr(QFont.Weight, "Bold", getattr(QFont, "Bold", 75))
 
@@ -226,7 +228,7 @@ if PYQT6_AVAILABLE:
             root.addLayout(hdr_row)
 
             # 2. Thanh cài nhanh cặp dịch Argos (Trực tiếp / Bắc cầu qua English)
-            self.pair_card = QFrame(self)
+            self.pair_card = CardWidget(self)
             self.pair_card.setObjectName("langPairQuickCard")
             pair_layout = QHBoxLayout(self.pair_card)
             pair_layout.setContentsMargins(12, 8, 12, 8)
@@ -343,11 +345,9 @@ if PYQT6_AVAILABLE:
             vbox.setContentsMargins(4, 6, 4, 4)
             vbox.setSpacing(6)
 
-            scroll = QScrollArea(container)
+            scroll = SingleDirectionScrollArea(container)
             scroll.setWidgetResizable(True)
-            if Qt_NoFrame is not None:
-                scroll.setFrameShape(Qt_NoFrame)
-            scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+            scroll.setStyleSheet("SingleDirectionScrollArea { background: transparent; border: none; }")
 
             content = QWidget(scroll)
             content.setStyleSheet("background: transparent;")
@@ -362,7 +362,6 @@ if PYQT6_AVAILABLE:
                 "scroll": scroll,
                 "content": content,
                 "outer": outer_layout,
-                "grid": None,
             }
 
         @staticmethod
@@ -414,6 +413,7 @@ if PYQT6_AVAILABLE:
             self.lbl_disk_usage.setText(f"Dung lượng model trên đĩa: {total_mb:.1f} MB")
             self._update_pair_status_badge()
             self._rebuild_all_tabs()
+            self.registry._persist_snapshot()
 
         def _on_filter_changed(self, *_args):
             self._rebuild_all_tabs()
@@ -423,7 +423,7 @@ if PYQT6_AVAILABLE:
             for mod_key in ("M4_ASR", "M5_MT", "M6_TTS"):
                 self._rebuild_module_tab(mod_key, cloud_map)
             self._rebuild_installed_tab()
-            self.registry._persist_snapshot()
+            install_fluent_tooltips(self, show_delay=250)
 
         def _update_pair_status_badge(self):
             src = self.cb_pair_src.currentData() or "vi"
@@ -632,11 +632,17 @@ if PYQT6_AVAILABLE:
 
                 outer.addStretch(1)
             finally:
-                content.setUpdatesEnabled(True)
-                outer.invalidate()
-                content.updateGeometry()
-                outer.activate()
-                view["scroll"].updateGeometry()
+                self._finish_view_rebuild(view)
+
+        @staticmethod
+        def _finish_view_rebuild(view: dict):
+            content = view["content"]
+            outer = view["outer"]
+            content.setUpdatesEnabled(True)
+            outer.invalidate()
+            content.updateGeometry()
+            outer.activate()
+            view["scroll"].updateGeometry()
 
         _INSTALLED_LIB_MODULE_MAP: Dict[str, str] = {
             "sherpa_onnx": "asr",
@@ -749,17 +755,13 @@ if PYQT6_AVAILABLE:
 
                 outer.addStretch(1)
             finally:
-                content.setUpdatesEnabled(True)
-                outer.invalidate()
-                content.updateGeometry()
-                outer.activate()
-                view["scroll"].updateGeometry()
+                self._finish_view_rebuild(view)
 
-        def _create_module_grid_card(self, parent_w: QWidget, item: dict) -> QFrame:
+        def _create_module_grid_card(self, parent_w: QWidget, item: dict) -> CardWidget:
             has_hl_lang = bool(self._highlight_set.intersection({c.lower().split("-")[0] for c in item["languages"]}))
             is_highlighted = has_hl_lang and item["status_state"] in ("installed", "partial", "cloud_ready")
 
-            card = QFrame(parent_w)
+            card = CardWidget(parent_w)
             card.setObjectName("langPackCardHighlighted" if is_highlighted else "langPackCard")
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
             card.setMinimumHeight(178 if item["card_type"] == "multi_pack" else 112)
@@ -794,17 +796,10 @@ if PYQT6_AVAILABLE:
             lbl_title.setWordWrap(True)
             hdr.addWidget(lbl_title, stretch=1)
 
-            mode_badge = QLabel("Offline" if item["offline"] else "Cloud API", card)
             if item["offline"]:
-                mode_badge.setStyleSheet(
-                    "background: rgba(16,185,129,0.16); color: #10b981; border-radius: 4px; "
-                    "padding: 2px 6px; font-size: 10px; font-weight: bold;"
-                )
+                mode_badge = InfoBadge.success("Offline", card)
             else:
-                mode_badge.setStyleSheet(
-                    "background: rgba(56,189,248,0.16); color: #38bdf8; border-radius: 4px; "
-                    "padding: 2px 6px; font-size: 10px; font-weight: bold;"
-                )
+                mode_badge = InfoBadge.info("Cloud API", card)
             hdr.addWidget(mode_badge, stretch=0, alignment=Qt.AlignmentFlag.AlignTop)
             vbox.addLayout(hdr)
 
@@ -857,7 +852,7 @@ if PYQT6_AVAILABLE:
             # Sub-rows nếu là multi_pack (Faster-Whisper tiny/base, Piper 3 voices)
             busy = self._is_busy()
             if item["card_type"] == "multi_pack":
-                sub_box = QFrame(card)
+                sub_box = SimpleCardWidget(card)
                 sub_box.setObjectName("langDetailBox")
                 sub_l = QVBoxLayout(sub_box)
                 sub_l.setContentsMargins(8, 4, 8, 4)
@@ -896,7 +891,7 @@ if PYQT6_AVAILABLE:
             vbox.addLayout(act_row)
             return card
 
-        def _populate_card_actions(self, card: QFrame, act_row: QHBoxLayout, item: dict, busy: bool):
+        def _populate_card_actions(self, card: CardWidget, act_row: QHBoxLayout, item: dict, busy: bool):
             ctype = item["card_type"]
             miss_libs = item["missing_libs"]
             frozen = is_frozen_app()
@@ -1029,9 +1024,9 @@ if PYQT6_AVAILABLE:
                 act_row.addWidget(CaptionLabel("Không cần tải model hoặc API Key.", card))
             act_row.addStretch(1)
 
-        def _create_installed_module_row(self, parent_w: QWidget, mod_title: str, entries: List[dict]) -> QFrame:
+        def _create_installed_module_row(self, parent_w: QWidget, mod_title: str, entries: List[dict]) -> CardWidget:
             """Tạo 1 dòng module trong tab Đã cài đặt: bên trái là tên module + tổng dung lượng; bên phải là tên model/thư viện, dung lượng & tag ngôn ngữ."""
-            row_card = QFrame(parent_w)
+            row_card = CardWidget(parent_w)
             row_card.setObjectName("langPackCard")
             row_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
@@ -1058,10 +1053,8 @@ if PYQT6_AVAILABLE:
             left_l.addStretch(1)
             hbox.addWidget(left_box, stretch=0)
 
-            # Vách ngăn mảnh giữa cột Module và cột Model/Thư viện
-            sep = QFrame(row_card)
-            sep.setFixedWidth(1)
-            sep.setStyleSheet(f"background-color: {pal['border']};")
+            # Vách ngăn chuẩn Fluent giữa cột Module và cột Model/Thư viện
+            sep = VerticalSeparator(row_card)
             hbox.addWidget(sep)
 
             # Cột phải: Danh sách Model / Thư viện kèm dung lượng & tag ngôn ngữ (không chú thích)
@@ -1073,24 +1066,16 @@ if PYQT6_AVAILABLE:
             align_vcenter = getattr(Qt.AlignmentFlag, "AlignVCenter", getattr(Qt, "AlignVCenter", 0x0080))
 
             for entry in entries:
-                item_box = QFrame(row_card)
+                item_box = SimpleCardWidget(row_card)
                 item_box.setObjectName("langDetailBox")
                 item_row = QHBoxLayout(item_box)
                 item_row.setContentsMargins(10, 6, 10, 6)
                 item_row.setSpacing(10)
 
-                kind_txt = "Model" if entry["kind"] == "pack" else "Thư viện"
-                kind_lbl = QLabel(kind_txt, item_box)
                 if entry["kind"] == "pack":
-                    k_bg = "rgba(16,185,129,0.16)" if is_dark else "#d1fae5"
-                    k_fg = "#10b981" if is_dark else "#065f46"
+                    kind_lbl = InfoBadge.success("Model", item_box)
                 else:
-                    k_bg = "rgba(56,189,248,0.16)" if is_dark else "#e0f2fe"
-                    k_fg = "#38bdf8" if is_dark else "#0369a1"
-                kind_lbl.setStyleSheet(
-                    f"background: {k_bg}; color: {k_fg}; border-radius: 4px; "
-                    f"padding: 2px 6px; font-size: 10px; font-weight: bold;"
-                )
+                    kind_lbl = InfoBadge.info("Thư viện", item_box)
                 kind_lbl.setFixedWidth(56)
                 kind_lbl.setAlignment(getattr(Qt.AlignmentFlag, "AlignCenter", 0x0084))
                 item_row.addWidget(kind_lbl, stretch=0)
@@ -1243,17 +1228,17 @@ if PYQT6_AVAILABLE:
 
             self.setStyleSheet(f"""
                 QDialog {{ background-color: {pal['window_bg']}; }}
-                QFrame#langPackCard {{
+                CardWidget#langPackCard {{
                     background-color: {pal['card_bg']};
                     border: 1px solid {pal['border']};
                     border-radius: 8px;
                 }}
-                QFrame#langPackCardHighlighted {{
+                CardWidget#langPackCardHighlighted {{
                     background-color: {pal['card_bg']};
                     border: 1.5px solid {pal['accent']};
                     border-radius: 8px;
                 }}
-                QFrame#langDetailBox {{
+                SimpleCardWidget#langDetailBox {{
                     background-color: {pal['card_inner_bg']};
                     border: 1px solid {pal['border']};
                     border-radius: 6px;
@@ -1269,29 +1254,9 @@ if PYQT6_AVAILABLE:
                 {get_scrollbar_qss(self.current_theme)}
             """)
             self.pair_card.setStyleSheet(
-                f"QFrame#langPairQuickCard {{ background-color: {pal['card_bg']}; border: 1px solid {pal['border']}; border-radius: 8px; }}"
+                f"CardWidget#langPairQuickCard {{ background-color: {pal['card_bg']}; border: 1px solid {pal['border']}; border-radius: 8px; }}"
             )
-            self.tabs.setStyleSheet(f"""
-                QTabWidget::pane {{
-                    border: 1px solid {pal['border']};
-                    border-radius: 8px;
-                    padding: 6px;
-                    background: {pal['card_inner_bg']};
-                }}
-                QTabBar::tab {{
-                    padding: 7px 14px;
-                    margin-right: 4px;
-                    border-top-left-radius: 6px;
-                    border-top-right-radius: 6px;
-                    background: {tab_bg};
-                    color: {pal['text_secondary']};
-                }}
-                QTabBar::tab:selected {{
-                    background: {tab_sel_bg};
-                    color: {tab_sel_fg};
-                    font-weight: bold;
-                }}
-            """)
+            self.tabs.setStyleSheet(get_tab_widget_qss(self.current_theme, pane_bg_key="card_inner_bg", pad=6))
             apply_fluent_theme_overrides(self, self.current_theme, skip_widgets=(self.lbl_progress, self.lbl_pair_status))
             self.lbl_subtitle.setStyleSheet(f"color: {pal['text_secondary']};")
 else:

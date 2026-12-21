@@ -27,7 +27,9 @@ def main():
         os.environ.setdefault("QT_API", "pyside6")
     if sys.platform.startswith("linux"):
         os.environ.setdefault("QT_LOGGING_RULES", "qt.qpa.wayland.textinput=false")
-        if not os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY"):
+        # Dùng XWayland (xcb) khi có DISPLAY để WindowStaysOnTopHint (_NET_WM_STATE_ABOVE)
+        # và định vị/thu nhỏ cửa sổ thu gọn hoạt động chuẩn khi chuyển tab hay ứng dụng khác.
+        if os.environ.get("DISPLAY"):
             os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
     # 3. Phân tích tham số dòng lệnh (nếu có)
@@ -37,25 +39,24 @@ def main():
     parser.add_argument("--src", default=None, help="Ngôn ngữ nguồn mặc định (vi, en, ja, zh)")
     parser.add_argument("--tgt", default=None, help="Ngôn ngữ đích mặc định (vi, en, ja, zh)")
     parser.add_argument("--hf-token", default=None, help="Hugging Face Access Token (HF_TOKEN)")
-    args, unknown = parser.parse_known_args()
+    args, _ = parser.parse_known_args()
 
     # 4. Import Qt và các thành phần giao diện (Hỗ trợ cả PyQt6 và PySide6)
     try:
-        from PyQt6.QtWidgets import QApplication
-        from PyQt6.QtGui import QFont, QIcon
-        from PyQt6.QtCore import Qt
-        from qfluentwidgets import setTheme, Theme, setThemeColor
-    except ImportError:
         try:
+            from PyQt6.QtWidgets import QApplication
+            from PyQt6.QtGui import QFont, QIcon
+            from PyQt6.QtCore import Qt, QTimer
+        except ImportError:
             from PySide6.QtWidgets import QApplication
             from PySide6.QtGui import QFont, QIcon
-            from PySide6.QtCore import Qt
-            from qfluentwidgets import setTheme, Theme, setThemeColor
-        except ImportError as e:
-            print(f"\n[!] LỖI: Chưa cài đặt thư viện giao diện PySide6/PyQt6 hoặc QFluentWidgets: {e}")
-            print("[*] Vui lòng cài đặt các gói phụ thuộc bằng lệnh:")
-            print("    pip install -r requirements.txt\n")
-            sys.exit(1)
+            from PySide6.QtCore import Qt, QTimer
+        from qfluentwidgets import setTheme, Theme, setThemeColor
+    except ImportError as e:
+        print(f"\n[!] LỖI: Chưa cài đặt thư viện giao diện PySide6/PyQt6 hoặc QFluentWidgets: {e}")
+        print("[*] Vui lòng cài đặt các gói phụ thuộc bằng lệnh:")
+        print("    pip install -r requirements.txt\n")
+        sys.exit(1)
 
     # 5. Cấu hình High-DPI Scaling cho màn hình độ phân giải cao
     if hasattr(Qt, "HighDpiScaleFactorRoundingPolicy"):
@@ -106,10 +107,6 @@ def main():
     window = QtAudioTranslatorApp(coordinator)
     window.show()
 
-    try:
-        from PyQt6.QtCore import QTimer
-    except ImportError:
-        from PySide6.QtCore import QTimer
     QTimer.singleShot(250, coordinator.warmup_async)
 
     sys.exit(app.exec())

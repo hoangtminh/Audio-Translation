@@ -17,7 +17,7 @@ except ImportError:
     except ImportError:
         PYQT6_AVAILABLE = False
 
-from src.m1_ui.styles import THEME_PALETTE, get_theme_palette
+from src.m1_ui.styles import format_duration_ms, get_theme_palette
 
 Qt_AlignCenter = getattr(Qt.AlignmentFlag, "AlignCenter", getattr(Qt, "AlignCenter", None))
 
@@ -31,13 +31,7 @@ def _clean_engine_label(label: str, default: str) -> str:
 
 
 def _format_duration(val) -> str:
-    """Định dạng thời lượng: nếu < 1s hiển thị ms, nếu >= 1s hiển thị s."""
-    if not isinstance(val, (int, float)):
-        return "-- ms" if val == "--" else str(val)
-    if val < 1.0:
-        return f"{val * 1000:.0f} ms"
-    else:
-        return f"{val:.2f} s"
+    return format_duration_ms(val, fallback="-- ms")
 
 
 if PYQT6_AVAILABLE:

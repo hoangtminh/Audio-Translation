@@ -10,26 +10,26 @@ from typing import Dict, List, Optional
 
 try:
     from PyQt6.QtWidgets import (
-        QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
+        QWidget, QVBoxLayout, QHBoxLayout, QLabel,
         QSizePolicy, QAbstractButton
     )
     from PyQt6.QtCore import Qt, pyqtSignal as Signal, QSize, QPoint, QEvent
     from PyQt6.QtGui import QFont, QGuiApplication
     from qfluentwidgets import (
-        CardWidget, StrongBodyLabel, CaptionLabel,
+        CardWidget, SimpleCardWidget, StrongBodyLabel, CaptionLabel,
         PrimaryToolButton, ToolButton, TransparentToolButton, FluentIcon as FIF
     )
     PYQT6_AVAILABLE = True
 except ImportError:
     try:
         from PySide6.QtWidgets import (
-            QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
+            QWidget, QVBoxLayout, QHBoxLayout, QLabel,
             QSizePolicy, QAbstractButton
         )
         from PySide6.QtCore import Qt, Signal, QSize, QPoint, QEvent
         from PySide6.QtGui import QFont, QGuiApplication
         from qfluentwidgets import (
-            CardWidget, StrongBodyLabel, CaptionLabel,
+            CardWidget, SimpleCardWidget, StrongBodyLabel, CaptionLabel,
             PrimaryToolButton, ToolButton, TransparentToolButton, FluentIcon as FIF
         )
         PYQT6_AVAILABLE = True
@@ -39,11 +39,20 @@ except ImportError:
 from src.m1_ui.styles import (
     get_theme_palette,
     get_language_badge_name,
-    resolve_status_appearance,
     get_alert_badge_qss,
+    get_tooltip_qss,
     apply_fluent_theme_overrides,
+    install_fluent_tooltips,
 )
-from src.m1_ui.components.settings_panel import get_stop_icon
+from src.m1_ui.components.media_controls import (
+    MediaControlsMixin,
+    get_record_idle_icon,
+    get_record_stop_icon,
+    create_record_timer_badge,
+    apply_translation_button_state,
+    apply_audio_record_controls,
+    attach_context_menu_policy,
+)
 
 
 if PYQT6_AVAILABLE:
@@ -75,16 +84,21 @@ if PYQT6_AVAILABLE:
             self.setFont(f)
 
 
-    class FloatingMiniWindow(QWidget):
+    class FloatingMiniWindow(MediaControlsMixin, QWidget):
         """Cửa sổ thu gọn nổi kiểu video-call overlay khi người dùng thu nhỏ ứng dụng."""
 
         start_clicked = Signal()
         pause_clicked = Signal()
         resume_clicked = Signal()
         stop_clicked = Signal()
+        record_start_clicked = Signal()
+        record_pause_clicked = Signal()
+        record_resume_clicked = Signal()
+        record_stop_clicked = Signal()
         mute_clicked = Signal()
         save_record_clicked = Signal()
         clear_clicked = Signal()
+        minimize_clicked = Signal()
         expand_clicked = Signal()
         quit_requested = Signal()
         copy_clicked = Signal()
@@ -92,13 +106,10 @@ if PYQT6_AVAILABLE:
 
         def __init__(self, parent=None):
             super().__init__(parent)
-            self.current_theme = "dark"
-            self.recorder_state = "idle"
-            self.is_muted = False
-            self._last_state_type = "normal"
-            self._status_raw_text = "Sẵn sàng thu âm"
-            self._alert_message = ""
-            self._alert_level = ""
+            self._init_media_state()
+            self._media_compact_timer = True
+            self._status_dot_px = 12
+            self._alert_max_len = 40
             self._recent_completed: List[Dict] = []
             self._pending_stage = ""
             self._pending_text = ""
@@ -131,7 +142,7 @@ if PYQT6_AVAILABLE:
             card_layout.setContentsMargins(12, 8, 12, 8)
             card_layout.setSpacing(6)
 
-            # 1. Hàng đầu: Status + Nhãn lỗi/chậm + Nút Mở rộng & Thoát
+            # 1. Hàng đầu: Status + Nút Khép xuống thanh tác vụ / Mở rộng / Thoát
             top_row = QHBoxLayout()
             top_row.setContentsMargins(0, 0, 0, 0)
             top_row.setSpacing(6)
@@ -144,14 +155,20 @@ if PYQT6_AVAILABLE:
             self.lbl_status_text.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
             top_row.addWidget(self.lbl_status_text)
 
-            self.lbl_alert = QLabel("", self.container_card)
-            self.lbl_alert.setAlignment(Qt_AlignCenter)
-            self.lbl_alert.setFixedHeight(20)
-            self.lbl_alert.setMaximumWidth(200)
-            self.lbl_alert.hide()
-            top_row.addWidget(self.lbl_alert)
+            self.lbl_record_timer = create_record_timer_badge(self.container_card, compact=True)
+            top_row.addWidget(self.lbl_record_timer)
 
             top_row.addStretch(1)
+
+            min_icon = getattr(FIF, "REMOVE", getattr(FIF, "MINIMIZE", None))
+            self.btn_minimize = TransparentToolButton(min_icon, self.container_card)
+            self.btn_minimize.setFixedSize(26, 26)
+            self.btn_minimize.setIconSize(QSize(13, 13))
+            self.btn_minimize.setToolTip("Khép cửa sổ thu gọn xuống thanh tác vụ")
+            if Qt_PointingHand is not None:
+                self.btn_minimize.setCursor(Qt_PointingHand)
+            self.btn_minimize.clicked.connect(self.minimize_to_taskbar)
+            top_row.addWidget(self.btn_minimize)
 
             self.btn_expand = TransparentToolButton(FIF.BACK_TO_WINDOW, self.container_card)
             self.btn_expand.setFixedSize(26, 26)
@@ -174,7 +191,7 @@ if PYQT6_AVAILABLE:
             card_layout.addLayout(top_row)
 
             # 2. Ô văn bản dịch (1-2 câu gần nhất, bao gồm câu đang dịch)
-            self.trans_box = QFrame(self.container_card)
+            self.trans_box = SimpleCardWidget(self.container_card)
             self.trans_box.setObjectName("miniTransBox")
             box_layout = QVBoxLayout(self.trans_box)
             box_layout.setContentsMargins(10, 6, 10, 8)
@@ -228,48 +245,56 @@ if PYQT6_AVAILABLE:
             ICON_SZ = QSize(15, 15)
 
             self.btn_start = PrimaryToolButton(FIF.PLAY, self.container_card)
-            self.btn_start.setToolTip("Bắt đầu thu âm (Start)")
+            self.btn_start.setToolTip("Bắt đầu dịch (Start)")
             self.btn_start.clicked.connect(self._on_start_clicked)
+            attach_context_menu_policy(self.btn_start, self._on_start_context_menu)
 
-            self.btn_stop = ToolButton(get_stop_icon(), self.container_card)
-            self.btn_stop.setToolTip("Dừng hẳn bản ghi hiện tại")
-            self.btn_stop.setEnabled(False)
-            self.btn_stop.clicked.connect(self.stop_clicked.emit)
+            self.btn_record = ToolButton(get_record_idle_icon(), self.container_card)
+            self.btn_record.clicked.connect(self._on_record_clicked)
+            attach_context_menu_policy(self.btn_record, self._on_record_context_menu)
+
+            self.btn_record_stop = ToolButton(get_record_stop_icon(), self.container_card)
+            self.btn_record_stop.setProperty("_dynamic_tooltip", True)
+            self.btn_record_stop.setToolTip("Dừng hẳn & lưu đoạn ghi âm (.wav)")
+            self.btn_record_stop.clicked.connect(self.record_stop_clicked.emit)
+            self.btn_record_stop.hide()
+
+            self.btn_stop = self.btn_record_stop
 
             self.btn_mute = ToolButton(FIF.MICROPHONE, self.container_card)
             self.btn_mute.setToolTip("Tắt Microphone (Micro đang bật)")
             self.btn_mute.clicked.connect(self.mute_clicked.emit)
 
             self.btn_save = ToolButton(FIF.SAVE, self.container_card)
-            self.btn_save.setToolTip("Lưu nhật ký phiên dịch")
+            self.btn_save.setToolTip("Lưu nhật ký văn bản & tóm tắt")
             self.btn_save.clicked.connect(self.save_record_clicked.emit)
 
             self.btn_clear = ToolButton(FIF.DELETE, self.container_card)
             self.btn_clear.setToolTip("Xóa toàn bộ hội thoại")
             self.btn_clear.clicked.connect(self.clear_clicked.emit)
 
-            for btn in (self.btn_start, self.btn_stop, self.btn_mute, self.btn_save, self.btn_clear):
+            for btn in (self.btn_start, self.btn_record, self.btn_record_stop, self.btn_mute, self.btn_save, self.btn_clear):
                 btn.setFixedSize(BTN_W, BTN_H)
                 btn.setIconSize(ICON_SZ)
                 action_row.addWidget(btn)
 
             action_row.addStretch(1)
 
-            self.lbl_drag_hint = CaptionLabel("Kéo để di chuyển", self.container_card)
-            self.lbl_drag_hint.setStyleSheet("font-size: 10px;")
-            action_row.addWidget(self.lbl_drag_hint)
+            self.lbl_alert = QLabel("", self.container_card)
+            self.lbl_alert.setObjectName("alertBadge")
+            self.lbl_alert.setProperty("_dynamic_tooltip", True)
+            self.lbl_alert.setAlignment(Qt_AlignCenter)
+            self.lbl_alert.setFixedHeight(22)
+            self.lbl_alert.setMaximumWidth(230)
+            self.lbl_alert.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+            self.lbl_alert.hide()
+            action_row.addWidget(self.lbl_alert)
 
             card_layout.addLayout(action_row)
             outer.addWidget(self.container_card)
             self._install_drag_filters()
-
-        def _on_start_clicked(self):
-            if self.recorder_state == "idle":
-                self.start_clicked.emit()
-            elif self.recorder_state == "recording":
-                self.pause_clicked.emit()
-            elif self.recorder_state == "paused":
-                self.resume_clicked.emit()
+            install_fluent_tooltips(self, show_delay=250)
+            self.set_audio_record_state("idle", 0.0)
 
         # -----------------------------------------------------------------
         # Kéo thả cửa sổ tự do trên màn hình (Hỗ trợ cả Wayland & X11)
@@ -283,7 +308,7 @@ if PYQT6_AVAILABLE:
                         w.setCursor(Qt_PointingHand)
                 else:
                     w.installEventFilter(self)
-                    if Qt_OpenHand is not None and w in (self.container_card, self.lbl_drag_hint):
+                    if Qt_OpenHand is not None and w is self.container_card:
                         w.setCursor(Qt_OpenHand)
 
         def _is_button_descendant(self, widget) -> bool:
@@ -357,8 +382,31 @@ if PYQT6_AVAILABLE:
                 return
             super().mouseReleaseEvent(event)
 
+        def _reapply_stay_on_top_if_hidden(self):
+            """Đảm bảo WM áp dụng lại cờ luôn nổi trên cùng sau chu kỳ thu gọn/ẩn cửa sổ."""
+            if Qt_StayOnTop is None or self.isVisible():
+                return
+            self.setWindowFlag(Qt_StayOnTop, False)
+            self.setWindowFlag(Qt_StayOnTop, True)
+
+        def minimize_to_taskbar(self):
+            """Khép cửa sổ nhỏ xuống thanh tác vụ cho đến khi người dùng mở lại."""
+            self.minimize_clicked.emit()
+            self.showMinimized()
+
+        def changeEvent(self, event):
+            win_state_evt = getattr(QEvent.Type, "WindowStateChange", getattr(QEvent, "WindowStateChange", None))
+            if win_state_evt is not None and event.type() == win_state_evt:
+                if not self.isMinimized() and self.isVisible():
+                    self.raise_()
+            super().changeEvent(event)
+
         def show_floating(self):
             """Đặt vị trí góc dưới-phải ở lần đầu và hiển thị nổi trên cùng."""
+            minimized_flag = getattr(Qt.WindowState, "WindowMinimized", getattr(Qt, "WindowMinimized", None))
+            if minimized_flag is not None and (self.windowState() & minimized_flag):
+                self.setWindowState(self.windowState() & ~minimized_flag)
+            self._reapply_stay_on_top_if_hidden()
             if self._custom_pos is not None:
                 self.move(self._custom_pos)
             else:
@@ -368,72 +416,15 @@ if PYQT6_AVAILABLE:
                     x = max(avail.left(), avail.right() - self.width() - 24)
                     y = max(avail.top(), avail.bottom() - self.height() - 24)
                     self.move(x, y)
-            self.show()
+            self.showNormal()
             self.raise_()
             self.activateWindow()
 
         # -----------------------------------------------------------------
         # API Đồng bộ Trạng thái, Ngôn ngữ, Theme & Văn bản dịch
         # -----------------------------------------------------------------
-        def set_recorder_state(self, state: str):
-            self.recorder_state = state
-            if state == "recording":
-                self.btn_start.setIcon(FIF.PAUSE)
-                self.btn_start.setToolTip("Tạm dừng thu âm (Pause)")
-                self.btn_stop.setEnabled(True)
-            elif state == "paused":
-                self.btn_start.setIcon(FIF.PLAY)
-                self.btn_start.setToolTip("Tiếp tục thu âm (Resume)")
-                self.btn_stop.setEnabled(True)
-            else:
-                self.recorder_state = "idle"
-                self.btn_start.setIcon(FIF.PLAY)
-                self.btn_start.setToolTip("Bắt đầu thu âm (Start)")
-                self.btn_stop.setEnabled(False)
-
-        def set_muted_state(self, is_muted: bool):
-            self.is_muted = is_muted
-            if is_muted:
-                self.btn_mute.setIcon(FIF.MUTE)
-                self.btn_mute.setToolTip("Bật Microphone (Micro đang tắt)")
-            else:
-                self.btn_mute.setIcon(FIF.MICROPHONE)
-                self.btn_mute.setToolTip("Tắt Microphone (Micro đang bật)")
-
         def set_target_badge(self, lang_code: str):
             self.badge_tgt_lang.setText(get_language_badge_name(lang_code))
-
-        def set_status(self, text: str, state_type: str = "normal"):
-            self._status_raw_text = text or ""
-            self._last_state_type = state_type or "normal"
-            info = resolve_status_appearance(self._status_raw_text, self._last_state_type, self.current_theme)
-            if info["error_detail"]:
-                self.set_alert(info["error_detail"], "error")
-            self.lbl_status_text.setText(info["display_status"])
-            self.lbl_status_dot.setStyleSheet(f"color: {info['dot_color']}; font-size: 12px;")
-            self.lbl_status_text.setStyleSheet(f"color: {info['text_color']};")
-
-        def set_alert(self, message: str, level: str = "warning"):
-            msg = (message or "").strip()
-            if not msg:
-                self.clear_alert()
-                return
-            self._alert_message = msg
-            self._alert_level = "error" if level == "error" else "warning"
-            display_msg = msg if msg.startswith("⚠") else f"⚠ {msg}"
-            if len(display_msg) > 34:
-                display_msg = display_msg[:31].rstrip() + "..."
-            self.lbl_alert.setText(display_msg)
-            self.lbl_alert.setToolTip(msg)
-            self.lbl_alert.setStyleSheet(get_alert_badge_qss(self._alert_level, self.current_theme))
-            self.lbl_alert.show()
-
-        def clear_alert(self):
-            self._alert_message = ""
-            self._alert_level = ""
-            self.lbl_alert.setText("")
-            self.lbl_alert.setToolTip("")
-            self.lbl_alert.hide()
 
         def set_pending_translation(self, stage: str, text: str = ""):
             """Hiển thị trạng thái câu đang nhận diện/đang dịch trong ô bản dịch."""
@@ -521,6 +512,7 @@ if PYQT6_AVAILABLE:
             has_pending = bool(self._pending_stage and self._pending_text)
             if has_pending:
                 prefix_map = {
+                    "asr_live": "🎙 Đang nói:",
                     "asr": "⏳ Đang nhận diện:",
                     "translating": "⏳ Đang dịch:",
                     "translated": "🔊 Đang phát:",
@@ -565,6 +557,7 @@ if PYQT6_AVAILABLE:
         def set_theme(self, theme_name: str):
             self.current_theme = theme_name.lower()
             pal = get_theme_palette(self.current_theme)
+            self.setStyleSheet(get_tooltip_qss(self.current_theme))
             apply_fluent_theme_overrides(self, self.current_theme, skip_widgets=(self.lbl_status_text,))
             self.container_card.setStyleSheet(
                 f"CardWidget#miniContainerCard {{ "
@@ -573,7 +566,7 @@ if PYQT6_AVAILABLE:
                 f"border-radius: 12px; }}"
             )
             self.trans_box.setStyleSheet(
-                f"QFrame#miniTransBox {{ "
+                f"SimpleCardWidget#miniTransBox {{ "
                 f"background-color: {pal['card_inner_bg']}; "
                 f"border: 1px solid {pal['border']}; "
                 f"border-radius: 8px; }}"
@@ -581,13 +574,22 @@ if PYQT6_AVAILABLE:
             self.lbl_trans_title.setStyleSheet(
                 f"color: {pal['text_secondary']}; font-size: 10px; font-weight: bold;"
             )
-            self.lbl_drag_hint.setStyleSheet(f"color: {pal['text_secondary']}; font-size: 10px;")
             self.badge_tgt_lang.setStyleSheet(
                 f"background-color: {pal['badge_bg']}; color: {pal['accent']}; "
                 f"border-radius: 7px; padding: 1px 7px; font-size: 9px; font-weight: bold;"
             )
             if self._alert_message:
                 self.lbl_alert.setStyleSheet(get_alert_badge_qss(self._alert_level, self.current_theme))
+            apply_translation_button_state(self.btn_start, self.recorder_state, self.current_theme)
+            apply_audio_record_controls(
+                self.btn_record,
+                self.btn_record_stop,
+                self.lbl_record_timer,
+                self.audio_record_state,
+                elapsed_sec=self._audio_record_elapsed,
+                theme_name=self.current_theme,
+                compact=True,
+            )
             self.set_status(self._status_raw_text, self._last_state_type)
             self._render_translation_slots()
 else:

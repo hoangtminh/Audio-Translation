@@ -3,25 +3,21 @@ Hộp thoại Cài đặt Ứng dụng & Cảnh báo xác nhận khi thoát từ
 """
 
 try:
-    from PyQt6.QtWidgets import (
-        QDialog, QVBoxLayout, QHBoxLayout, QFrame
-    )
+    from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout
     from PyQt6.QtCore import pyqtSignal as Signal
     from PyQt6.QtGui import QFont
     from qfluentwidgets import (
-        SubtitleLabel, StrongBodyLabel, CaptionLabel, BodyLabel,
+        CardWidget, SubtitleLabel, StrongBodyLabel, CaptionLabel, BodyLabel,
         SwitchButton, CheckBox, ComboBox, PrimaryPushButton, PushButton
     )
     PYQT6_AVAILABLE = True
 except ImportError:
     try:
-        from PySide6.QtWidgets import (
-            QDialog, QVBoxLayout, QHBoxLayout, QFrame
-        )
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout
         from PySide6.QtCore import Signal
         from PySide6.QtGui import QFont
         from qfluentwidgets import (
-            SubtitleLabel, StrongBodyLabel, CaptionLabel, BodyLabel,
+            CardWidget, SubtitleLabel, StrongBodyLabel, CaptionLabel, BodyLabel,
             SwitchButton, CheckBox, ComboBox, PrimaryPushButton, PushButton
         )
         PYQT6_AVAILABLE = True
@@ -29,13 +25,19 @@ except ImportError:
         PYQT6_AVAILABLE = False
 
 from src.core.config import AppConfig
-from src.m1_ui.styles import get_theme_palette, apply_fluent_theme_overrides
+from src.m1_ui.styles import (
+    get_theme_palette,
+    get_tooltip_qss,
+    apply_fluent_theme_overrides,
+    install_fluent_tooltips,
+)
 
 
 if PYQT6_AVAILABLE:
     class AppSettingsDialog(QDialog):
         """Hộp thoại cài đặt chung của ứng dụng (bật/tắt cảnh báo khi thoát từ cửa sổ thu gọn)."""
 
+        SUMMARY_INTERVALS = (30, 35, 40, 45)
         settings_saved = Signal(dict)
 
         def __init__(self, config: AppConfig, theme_name: str = "dark", parent=None):
@@ -48,7 +50,7 @@ if PYQT6_AVAILABLE:
             self._apply_theme()
 
         def _make_setting_card(self, title: str, description: str, checked: bool):
-            card = QFrame(self)
+            card = CardWidget(self)
             card.setObjectName("appSettingCard")
             card_layout = QHBoxLayout(card)
             card_layout.setContentsMargins(14, 12, 14, 12)
@@ -69,28 +71,28 @@ if PYQT6_AVAILABLE:
             switch = SwitchButton(card)
             switch.setChecked(checked)
             card_layout.addWidget(switch, stretch=0)
-            return card, lbl_desc, switch
+            return card, text_col, lbl_desc, switch
 
         def _init_ui(self):
             root = QVBoxLayout(self)
             root.setContentsMargins(20, 18, 20, 18)
             root.setSpacing(12)
 
-            self.card, self.lbl_desc, self.switch_confirm_exit = self._make_setting_card(
+            self.card, _, self.lbl_desc, self.switch_confirm_exit = self._make_setting_card(
                 "Cảnh báo xác nhận khi thoát trên cửa sổ thu gọn",
                 "Bấm nút × trên cửa sổ nhỏ sẽ hỏi xác nhận trước khi thoát.",
                 bool(getattr(self.config, "confirm_before_exit", True)),
             )
             root.addWidget(self.card)
 
-            self.card_aec, self.lbl_aec_desc, self.switch_echo_cancel = self._make_setting_card(
+            self.card_aec, _, self.lbl_aec_desc, self.switch_echo_cancel = self._make_setting_card(
                 "Khử tiếng vọng & Chống tự thu âm thanh đầu ra (Full-Duplex AEC)",
                 "Loại bỏ tiếng loa ngoài vọng vào micro nhưng vẫn giữ micro mở để bạn nói nối tiếp liên tục khi TTS đang phát.",
                 bool(getattr(self.config, "enable_echo_cancellation", True)),
             )
             root.addWidget(self.card_aec)
 
-            self.card_summary, self.lbl_summary_desc, self.switch_auto_summary = self._make_setting_card(
+            self.card_summary, summary_text_col, self.lbl_summary_desc, self.switch_auto_summary = self._make_setting_card(
                 "Tự động tóm tắt hội thoại (Gemini AI)",
                 "Tóm tắt các nội dung chính từ người nói theo chu kỳ 30-45s và tự ngắt khi không có câu thoại mới.",
                 bool(getattr(self.config, "enable_auto_summary", True)),
@@ -99,16 +101,15 @@ if PYQT6_AVAILABLE:
             interval_row.setContentsMargins(0, 4, 0, 0)
             lbl_interval = BodyLabel("Chu kỳ tóm tắt:", self.card_summary)
             self.cb_summary_interval = ComboBox(self.card_summary)
-            for sec in (30, 35, 40, 45):
+            for sec in self.SUMMARY_INTERVALS:
                 self.cb_summary_interval.addItem(f"{sec} giây", userData=sec)
             cur_sec = max(30, min(45, int(getattr(self.config, "summary_interval_sec", 35))))
-            best_idx = min(range(4), key=lambda i: abs([30, 35, 40, 45][i] - cur_sec))
+            best_idx = min(range(len(self.SUMMARY_INTERVALS)), key=lambda i: abs(self.SUMMARY_INTERVALS[i] - cur_sec))
             self.cb_summary_interval.setCurrentIndex(best_idx)
             interval_row.addWidget(lbl_interval)
             interval_row.addWidget(self.cb_summary_interval)
             interval_row.addStretch(1)
-            # Chèn hàng chọn chu kỳ vào cột text bên trái của card_summary
-            self.card_summary.layout().itemAt(0).layout().addLayout(interval_row)
+            summary_text_col.addLayout(interval_row)
             root.addWidget(self.card_summary)
 
             btn_row = QHBoxLayout()
@@ -120,13 +121,14 @@ if PYQT6_AVAILABLE:
             btn_row.addWidget(self.btn_cancel)
             btn_row.addWidget(self.btn_save)
             root.addLayout(btn_row)
+            install_fluent_tooltips(self, show_delay=250)
 
         def _apply_theme(self):
             pal = get_theme_palette(self.current_theme)
-            self.setStyleSheet(f"QDialog {{ background-color: {pal['window_bg']}; }}")
+            self.setStyleSheet(f"QDialog {{ background-color: {pal['window_bg']}; }} {get_tooltip_qss(self.current_theme)}")
             apply_fluent_theme_overrides(self, self.current_theme)
             card_qss = (
-                f"QFrame#appSettingCard {{ "
+                f"CardWidget#appSettingCard {{ "
                 f"background-color: {pal['card_bg']}; border: 1px solid {pal['border']}; border-radius: 8px; }}"
             )
             desc_qss = f"color: {pal['text_secondary']};"
@@ -142,7 +144,7 @@ if PYQT6_AVAILABLE:
             val_confirm = bool(self.switch_confirm_exit.isChecked())
             val_aec = bool(self.switch_echo_cancel.isChecked())
             val_summary = bool(self.switch_auto_summary.isChecked())
-            val_interval = [30, 35, 40, 45][self.cb_summary_interval.currentIndex()]
+            val_interval = int(self.cb_summary_interval.currentData() or 35)
             self.config.confirm_before_exit = val_confirm
             self.config.enable_echo_cancellation = val_aec
             self.config.enable_auto_summary = val_summary
@@ -190,10 +192,11 @@ if PYQT6_AVAILABLE:
             btn_row.addWidget(self.btn_cancel)
             btn_row.addWidget(self.btn_confirm)
             root.addLayout(btn_row)
+            install_fluent_tooltips(self, show_delay=250)
 
         def _apply_theme(self):
             pal = get_theme_palette(self.current_theme)
-            self.setStyleSheet(f"QDialog {{ background-color: {pal['card_bg']}; }}")
+            self.setStyleSheet(f"QDialog {{ background-color: {pal['card_bg']}; }} {get_tooltip_qss(self.current_theme)}")
             apply_fluent_theme_overrides(self, self.current_theme)
 
         @property
