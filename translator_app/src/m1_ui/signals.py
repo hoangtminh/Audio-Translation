@@ -25,6 +25,8 @@ class PipelineSignals(QObject):
     vad_signal = Signal(str)                    # (vad_state_string)
     transcript_signal = Signal(str, str, dict)  # (asr_text, tts_text, metrics_dict)
     partial_transcript_signal = Signal(str, str)  # (stage, preview_text)
+    live_asr_signal = Signal(str)               # (live_streaming_text)
+    sentence_committed_signal = Signal(int, str, dict)  # (commit_id, src_text, asr_meta)
     status_signal = Signal(str, str)            # (status_text, state_class)
     error_signal = Signal(str)                  # (error_message)
     summary_signal = Signal(str, dict)          # (summary_text, metadata)

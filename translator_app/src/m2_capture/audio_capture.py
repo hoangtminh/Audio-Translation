@@ -10,10 +10,13 @@ import time
 import queue
 import threading
 import subprocess
-import re
 import numpy as np
-from typing import Callable, Optional, List, Dict
-from src.core.device_utils import query_pipewire_devices
+from typing import Callable, Optional, List, Dict, Tuple
+from src.core.device_utils import (
+    parse_pipewire_target_id,
+    query_pipewire_devices,
+    query_pipewire_speaker_devices,
+)
 from src.m2_capture.echo_guard import FullDuplexEchoCanceller
 
 
@@ -24,7 +27,9 @@ class AudioCapture:
         frame_duration_ms: int = 30,
         channels: int = 1,
         high_pass_filter: int = 80,
-        on_volume_callback: Optional[Callable[[int, float], None]] = None
+        on_volume_callback: Optional[Callable[[int, float], None]] = None,
+        on_audio_frame_callback: Optional[Callable[[np.ndarray], None]] = None,
+        on_buffer_overflow_callback: Optional[Callable[[str], None]] = None,
     ):
         self.sample_rate = sample_rate
         self.frame_duration_ms = frame_duration_ms
@@ -33,6 +38,9 @@ class AudioCapture:
         self.chunk_size = int(self.sample_rate * (self.frame_duration_ms / 1000.0))
         self.bytes_per_chunk = self.chunk_size * 2 * self.channels  # 16-bit PCM = 2 bytes / sample
         self.on_volume = on_volume_callback
+        self.on_audio_frame = on_audio_frame_callback
+        self.on_buffer_overflow = on_buffer_overflow_callback
+        self._last_overflow_report: float = 0.0
 
         # Bộ điều phối nguồn thu WebRTC AEC3 cấp hệ điều hành kèm lọc thông cao 80Hz
         self.echo_canceller = FullDuplexEchoCanceller(
@@ -41,15 +49,50 @@ class AudioCapture:
             highpass_hz=self.high_pass_filter or 80,
             enabled=True,
         )
-        self._sos = self.echo_canceller._sos
-        self._sos_zi = self.echo_canceller._sos_zi
 
         self.frame_queue = queue.Queue(maxsize=1000)
         self.is_recording = False
         self.is_muted = False
+        self.capture_mode: str = "mic"  # "mic" | "speaker"
         self.current_device_id = None
         self._record_process: Optional[subprocess.Popen] = None
         self._read_thread: Optional[threading.Thread] = None
+
+    @property
+    def _sos(self):
+        return self.echo_canceller._sos
+
+    @property
+    def _sos_zi(self):
+        return self.echo_canceller._sos_zi
+
+    def set_capture_mode(self, mode: str) -> None:
+        """Thiết lập chế độ nguồn thu: 'mic' (Microphone/AEC) hoặc 'speaker' (Âm thanh hệ thống từ Loa)."""
+        self.capture_mode = "speaker" if str(mode or "").strip().lower() == "speaker" else "mic"
+
+    @staticmethod
+    def _clean_numeric_or_node_id(device_id: Optional[str]) -> Optional[str]:
+        return parse_pipewire_target_id(device_id)
+
+    def _resolve_capture_target(self, device_id: Optional[str]) -> Tuple[str, Optional[str]]:
+        """
+        Xác định chế độ thu và target node PipeWire cho M2:
+        - 'mic': ưu tiên định tuyến qua Echo Cancellation Source (WebRTC AEC3) nếu bật.
+        - 'speaker': thu monitor của Audio/Sink hệ thống (bỏ qua Mic AEC).
+        """
+        if self.capture_mode == "speaker":
+            target_id = parse_pipewire_target_id(device_id)
+            if not target_id:
+                try:
+                    speakers = query_pipewire_speaker_devices(retries=1, delay=0.05)
+                    if speakers:
+                        target_id = str(speakers[0]["id"])
+                except Exception:
+                    target_id = None
+            return "speaker", target_id
+
+        effective_device = self.echo_canceller.resolve_input_device(device_id)
+        return "mic", parse_pipewire_target_id(effective_device)
 
     @staticmethod
     def list_input_devices(retries: int = 3, delay: float = 0.15) -> List[Dict]:
@@ -61,8 +104,8 @@ class AudioCapture:
 
     def start(self, device_id: Optional[str] = None):
         """
-        Bắt đầu thu âm trực tiếp từ thiết bị microphone thật.
-        Khởi chạy tiến trình pw-record hoặc arecord đọc trực tiếp luồng PCM.
+        Bắt đầu thu âm trực tiếp từ Microphone hoặc luồng âm thanh phát ra từ Loa (PipeWire Sink Monitor).
+        Khởi chạy tiến trình pw-record (hoặc arecord ở chế độ mic) đọc trực tiếp luồng PCM.
         """
         if self.is_recording:
             return
@@ -70,26 +113,10 @@ class AudioCapture:
         self.is_recording = True
         self.current_device_id = device_id
 
-        # Khởi tạo lại bộ khử vọng & bộ lọc thông cao
-        if hasattr(self, "echo_canceller"):
-            self.echo_canceller.reset()
-            self._sos_zi = self.echo_canceller._sos_zi
+        # Khởi tạo lại bộ lọc thông cao
+        self.echo_canceller.reset()
 
-        # Xác định target microphone (tự động ưu tiên nguồn C++ WebRTC AEC3 nếu đang chọn mặc định)
-        effective_device = (
-            self.echo_canceller.resolve_input_device(device_id)
-            if hasattr(self, "echo_canceller")
-            else device_id
-        )
-        target_id = None
-        if effective_device:
-            cleaned = str(effective_device).strip()
-            # Trích xuất số ID nếu chuỗi có dạng "[58] Built-in..."
-            m = re.match(r"^\[?(\d+)\]?", cleaned)
-            if m:
-                target_id = m.group(1)
-            elif not cleaned.lower().startswith("default") and not cleaned.lower().startswith("auto"):
-                target_id = cleaned
+        mode, target_id = self._resolve_capture_target(device_id)
 
         cmd = [
             "pw-record",
@@ -99,42 +126,46 @@ class AudioCapture:
             "--format", "s16",
             "--latency", f"{max(10, int(self.frame_duration_ms))}ms",
         ]
+        if mode == "speaker":
+            # Bắt monitor trực tiếp của PipeWire Sink đang chọn mà không tạo vòng lặp Mic AEC
+            cmd.extend(["-P", "{ stream.capture.sink=true }"])
         if target_id:
             cmd.extend(["--target", str(target_id)])
         cmd.append("-")
 
         try:
-            self._record_process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                bufsize=self.bytes_per_chunk * 4
-            )
+            self._record_process = self._spawn_capture_process(cmd)
         except Exception as e:
-            # Nếu pw-record thất bại, thử sang arecord cho ALSA thật
+            if mode == "speaker":
+                self.is_recording = False
+                raise RuntimeError(f"Không thể khởi động luồng thu âm thanh từ Loa (pw-record): {e}")
+            # Nếu pw-record thất bại ở chế độ mic, thử sang arecord cho ALSA thật
             try:
                 alsa_cmd = [
                     "arecord",
                     "-f", "S16_LE",
                     "-r", str(self.sample_rate),
                     "-c", str(self.channels),
-                    "-t", "raw"
+                    "-t", "raw",
                 ]
                 if target_id and target_id.startswith("hw:"):
                     alsa_cmd.extend(["-D", target_id])
                 alsa_cmd.append("-")
-                self._record_process = subprocess.Popen(
-                    alsa_cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    bufsize=self.bytes_per_chunk * 4
-                )
+                self._record_process = self._spawn_capture_process(alsa_cmd)
             except Exception as e2:
                 self.is_recording = False
                 raise RuntimeError(f"Không thể khởi động luồng thu âm thiết bị thật: {e} / {e2}")
 
         self._read_thread = threading.Thread(target=self._capture_worker, daemon=True)
         self._read_thread.start()
+
+    def _spawn_capture_process(self, cmd: List[str]) -> subprocess.Popen:
+        return subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=self.bytes_per_chunk * 4,
+        )
 
     def _capture_worker(self):
         """Luồng liên tục đọc luồng PCM nhị phân thật từ stdout của tiến trình thu âm."""
@@ -163,14 +194,10 @@ class AudioCapture:
                 else:
                     # Chuyển đổi 16-bit PCM sang chuẩn hóa float32 [-1.0, 1.0]
                     raw_int16 = np.frombuffer(raw_chunk, dtype=np.int16)
-                    pcm = (raw_int16.astype(np.float32) / 32768.0)
-                    if pcm.ndim > 1:
-                        pcm = pcm[:, 0]
+                    pcm = raw_int16.astype(np.float32) / 32768.0
 
                     # Áp dụng lọc DC Offset & thông cao 80Hz (khử vọng WebRTC AEC3 chạy ở PipeWire)
-                    if hasattr(self, "echo_canceller") and len(pcm) > 0:
-                        pcm = self.echo_canceller.process_input_frame(pcm)
-                        self._sos_zi = self.echo_canceller._sos_zi
+                    pcm = self.echo_canceller.process_input_frame(pcm)
 
                     rms = float(np.sqrt(np.mean(pcm ** 2)))
                     # Đo thang đo volume 0-100% dựa trên RMS thật
@@ -178,6 +205,12 @@ class AudioCapture:
 
                 if self.on_volume:
                     self.on_volume(volume, rms)
+
+                if self.on_audio_frame is not None:
+                    try:
+                        self.on_audio_frame(pcm)
+                    except Exception:
+                        pass
 
                 try:
                     self.frame_queue.put_nowait((now, pcm, rms))
@@ -187,6 +220,12 @@ class AudioCapture:
                         self.frame_queue.put_nowait((now, pcm, rms))
                     except Exception:
                         pass
+                    if self.on_buffer_overflow and (now - self._last_overflow_report) >= 3.0:
+                        self._last_overflow_report = now
+                        try:
+                            self.on_buffer_overflow("Bộ đệm thu âm đầu vào bị đầy (quá tải hàng đợi frame)")
+                        except Exception:
+                            pass
 
             except Exception:
                 break

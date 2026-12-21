@@ -6,8 +6,6 @@ Module M7: Chuẩn hóa & Lập lịch phát (Audio Normalization & Playback Sch
 - Điều chỉnh âm lượng (volume scaling) và xử lý quá tải hàng đợi (queue overflow protection).
 """
 
-import time
-import queue
 import threading
 import numpy as np
 from typing import Dict, Optional, Callable
@@ -17,11 +15,13 @@ class PlaybackScheduler:
         self,
         target_sample_rate: int = 48000,
         target_channels: int = 2,
-        on_playback_ready: Optional[Callable[[int, np.ndarray, float], None]] = None
+        on_playback_ready: Optional[Callable[[int, np.ndarray, float], None]] = None,
+        on_buffer_overflow: Optional[Callable[[str], None]] = None,
     ):
         self.target_sample_rate = target_sample_rate
         self.target_channels = target_channels
         self.on_playback_ready = on_playback_ready
+        self.on_buffer_overflow = on_buffer_overflow
 
         self.current_session_id = ""
         self.next_expected_segment_id = 1
@@ -44,6 +44,11 @@ class PlaybackScheduler:
             self.pending_segments.clear()
             self.current_session_id = ""
 
+    def has_pending(self) -> bool:
+        """Kiểm tra còn phân đoạn đang chờ ghép thứ tự để phát hay không."""
+        with self.lock:
+            return bool(self.pending_segments)
+
     def submit_segment(
         self,
         session_id: str,
@@ -56,6 +61,7 @@ class PlaybackScheduler:
         Đưa segment đã hoàn thành TTS vào bộ đệm sắp xếp thứ tự.
         Nếu thuộc phiên cũ hoặc đến muộn hơn phân đoạn đang phát, lập tức hủy bỏ.
         """
+        overflow_msg = None
         with self.lock:
             if not self.is_active or session_id != self.current_session_id:
                 return
@@ -77,8 +83,15 @@ class PlaybackScheduler:
 
             # 3. Van an toàn chống kẹt hàng đợi (Queue Overflow & Head-of-Line Blocking Protection)
             if self.pending_segments and (max(self.pending_segments.keys()) - self.next_expected_segment_id >= 5):
+                overflow_msg = "Bộ đệm sắp xếp phát TTS bị đầy (bỏ qua phân đoạn trễ)"
                 self.next_expected_segment_id = min(self.pending_segments.keys())
                 self._flush_ready_segments()
+
+        if overflow_msg and self.on_buffer_overflow:
+            try:
+                self.on_buffer_overflow(overflow_msg)
+            except Exception:
+                pass
 
     def skip_segment(self, session_id: str, segment_id: int):
         """
@@ -117,35 +130,24 @@ class PlaybackScheduler:
 
         # Resample chất lượng cao bằng Polyphase Filter (chống méo hài / anti-aliasing)
         if in_sr != self.target_sample_rate and in_sr > 0:
-            resampled = False
             try:
                 from math import gcd
                 import scipy.signal as sps
                 divisor = gcd(int(in_sr), int(self.target_sample_rate))
-                up = self.target_sample_rate // divisor
-                down = in_sr // divisor
-                pcm = sps.resample_poly(pcm, up, down).astype(np.float32)
-                resampled = True
+                pcm = sps.resample_poly(pcm, self.target_sample_rate // divisor, in_sr // divisor)
             except Exception:
-                resampled = False
-
-            # Fallback tuyến tính nếu không có scipy
-            if not resampled:
-                duration = len(pcm) / float(in_sr)
-                target_length = int(duration * self.target_sample_rate)
+                target_length = int((len(pcm) / float(in_sr)) * self.target_sample_rate)
                 if target_length > 0:
                     x_old = np.linspace(0, 1, len(pcm), endpoint=False)
                     x_new = np.linspace(0, 1, target_length, endpoint=False)
-                    pcm = np.interp(x_new, x_old, pcm).astype(np.float32)
+                    pcm = np.interp(x_new, x_old, pcm)
 
         # Scale theo âm lượng cấu hình (0.0 - 1.0)
-        gain = max(0.0, min(float(volume_pct) / 100.0, 1.0))
-        pcm = pcm * gain
+        gain = np.float32(max(0.0, min(float(volume_pct) / 100.0, 1.0)))
+        pcm = np.asarray(pcm, dtype=np.float32) * gain
 
-        # Chuẩn hóa số kênh
-        if self.target_channels == 2 and pcm.ndim == 1:
+        # Chuẩn hóa số kênh (pcm đã là 1D mono ở trên)
+        if self.target_channels == 2:
             pcm = np.column_stack((pcm, pcm))
-        elif self.target_channels == 1 and pcm.ndim > 1:
-            pcm = pcm[:, 0]
 
-        return pcm.astype(np.float32)
+        return pcm
