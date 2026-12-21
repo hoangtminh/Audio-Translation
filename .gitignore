@@ -1,4 +1,5 @@
 .venv
+/.agents
 
 __pycache__
 *.pyc
@@ -34,3 +35,12 @@ translator_app/assets/models/tts/voices-v1.0.bin
 translator_app/assets/models/tts/espeak-ng-data/
 *.zip
 *.tar.bz2
+
+# Generated architecture diagrams (Archify)
+/.archify/
+
+# Build & packaging outputs
+translator_app/build/
+translator_app/dist/
+*.deb
+*.AppImage
