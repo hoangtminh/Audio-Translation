@@ -18,7 +18,11 @@ from typing import Optional, Callable, Dict, List, Tuple
 logger = logging.getLogger("Controller")
 
 from src.core.config import AppConfig
-from src.core.device_utils import parse_pipewire_target_id, query_pipewire_speaker_devices
+from src.core.device_utils import (
+    match_device_by_id_or_name,
+    parse_pipewire_target_id,
+    query_pipewire_speaker_devices,
+)
 from src.core.system_audio_router import PipeWireSystemAudioRouter
 from src.m2_capture.audio_capture import AudioCapture
 from src.m2_capture.audio_recorder import AudioRecorder
@@ -65,9 +69,11 @@ class PipelineCoordinator:
         self._drain_cv = threading.Condition(self._drain_lock)
         self._pause_epoch = 0
         self._is_draining_pause = False
+        self._is_stopping_drain = False
         self._asr_processing_final = False
         self._inflight_tx_count = 0
         self._playing_tts_item = False
+        self._drain_threads: set = set()
         self._last_overflow_report_by_msg: Dict[str, float] = {}
 
         # Lịch sử đo đạc hiệu năng (Metrics) - Reset sau mỗi câu nói
@@ -92,6 +98,7 @@ class PipelineCoordinator:
             on_volume_callback=self._handle_volume,
             on_audio_frame_callback=self._handle_capture_frame,
             on_buffer_overflow_callback=self._handle_buffer_overflow,
+            on_error_callback=self._handle_device_error,
         )
         if hasattr(self.capture, "set_capture_mode"):
             self.capture.set_capture_mode(getattr(self.config, "input_mode", "mic"))
@@ -226,6 +233,16 @@ class PipelineCoordinator:
         """Trả về True khi vừa bấm Tạm dừng và hệ thống đang dịch/phát nốt câu cuối."""
         return self._is_draining_pause
 
+    @property
+    def is_draining_stop(self) -> bool:
+        """Trả về True khi vừa bấm Dừng và hệ thống đang dịch/phát nốt câu cuối."""
+        return self._is_stopping_drain
+
+    @property
+    def is_draining(self) -> bool:
+        """Trả về True khi pipeline đang hoàn tất câu cuối trước khi Tạm dừng hoặc Dừng."""
+        return self._is_draining_pause or self._is_stopping_drain
+
     def _is_playback_aborted(self) -> bool:
         if not self.is_running:
             return True
@@ -309,7 +326,9 @@ class PipelineCoordinator:
     def _stop_playback_worker(self):
         """Dừng worker phát âm thanh và dọn dẹp hàng đợi."""
         if self._playback_thread and self._playback_thread.is_alive():
-            self._put_sentinel_nonblocking(self._playback_queue)
+            with self._drain_lock:
+                self._put_sentinel_nonblocking(self._playback_queue)
+                self._drain_cv.notify_all()
             self._playback_thread.join(timeout=0.4)
         self._playback_thread = None
         self._drain_queue(self._playback_queue)
@@ -440,15 +459,18 @@ class PipelineCoordinator:
     def _playback_worker_loop(self):
         """Worker chạy ngầm tiếp nhận tuần tự các audio segment từ M7 và phát ra M8."""
         while self.is_running:
-            try:
-                item = self._playback_queue.get(timeout=0.2)
-            except queue.Empty:
-                continue
-
-            if item is None:
-                break
-
             with self._drain_lock:
+                while self.is_running and self._playback_queue.empty():
+                    self._drain_cv.wait(timeout=0.2)
+                if not self.is_running:
+                    break
+                try:
+                    item = self._playback_queue.get_nowait()
+                except queue.Empty:
+                    continue
+                if item is None:
+                    self._drain_cv.notify_all()
+                    break
                 self._playing_tts_item = True
 
             session_id = ""
@@ -459,8 +481,12 @@ class PipelineCoordinator:
 
                 # Kích hoạt trạng thái phát TTS (giữ Full-Duplex; WebRTC AEC3 chạy ở PipeWire)
                 self.is_tts_playing = True
-                if not self.is_paused or self._is_draining_pause:
-                    self._set_status("Đang phát giọng nói...", "streaming")
+                draining_now = self._is_draining_pause or self._is_stopping_drain
+                if not self.is_paused or draining_now:
+                    self._set_status(
+                        "Đang phát nốt giọng nói cuối..." if draining_now else "Đang phát giọng nói...",
+                        "streaming" if not draining_now else "processing",
+                    )
                 try:
                     self._play_pcm_with_fallback(
                         pcm_data=pcm_to_play,
@@ -472,7 +498,13 @@ class PipelineCoordinator:
                     self.is_tts_playing = False
                     if self._should_suppress_input_on_tts():
                         self._apply_tts_hangover()
-                    if self.is_running and session_id == self.current_session_id and not self.is_paused and not self.is_muted:
+                    if (
+                        self.is_running
+                        and session_id == self.current_session_id
+                        and not self.is_paused
+                        and not self._is_stopping_drain
+                        and not self.is_muted
+                    ):
                         if getattr(self.vad, "is_speaking", False):
                             self._set_status("Đang nói...", "streaming")
                         elif self._playback_queue.empty():
@@ -545,6 +577,10 @@ class PipelineCoordinator:
         if not capture_active:
             self.capture.start(target_id)
 
+    def _sync_capture_queue_mode(self) -> None:
+        if hasattr(self, "capture") and hasattr(self.capture, "set_queue_enabled"):
+            self.capture.set_queue_enabled(bool(self.is_running or self.is_passthrough))
+
     def start_audio_recording(self) -> bool:
         """Bắt đầu ghi âm luồng đầu vào M2 ra WAV tạm (độc lập với trạng thái phiên dịch)."""
         with self._state_lock:
@@ -553,6 +589,7 @@ class PipelineCoordinator:
                 channels=self.config.audio.channels,
             )
             try:
+                self._sync_capture_queue_mode()
                 self._sync_capture_for_recording()
                 return True
             except Exception:
@@ -569,6 +606,7 @@ class PipelineCoordinator:
         with self._state_lock:
             ok = self.audio_recorder.resume()
             if ok:
+                self._sync_capture_queue_mode()
                 self._sync_capture_for_recording()
             return ok
 
@@ -576,6 +614,7 @@ class PipelineCoordinator:
         """Dừng hẳn đoạn record, trả về (đường_dẫn_wav_tạm, thời_lượng_giây) và giải phóng M2 nếu rảnh."""
         with self._state_lock:
             temp_path, duration_sec = self.audio_recorder.stop()
+            self._sync_capture_queue_mode()
             if not self.is_running and not self.is_passthrough:
                 self.capture.stop()
             return (str(temp_path) if temp_path is not None else None), float(duration_sec)
@@ -585,12 +624,14 @@ class PipelineCoordinator:
         with self._state_lock:
             if hasattr(self, "audio_recorder") and self.audio_recorder is not None:
                 self.audio_recorder.discard()
+            self._sync_capture_queue_mode()
             if not self.is_running and not self.is_passthrough:
                 self.capture.stop()
 
     def _handle_device_error(self, err_msg: str):
-        if not self.is_running and not self.is_passthrough:
+        if not self.is_running and not self.is_passthrough and not self.is_audio_recording():
             return
+        logger.warning(f"[Controller] Lỗi thiết bị âm thanh: {err_msg}")
         if self.on_error:
             self.on_error(err_msg)
         self._set_status(f"Lỗi thiết bị: {err_msg}", "error")
@@ -662,13 +703,14 @@ class PipelineCoordinator:
                 if hasattr(self.capture, "set_capture_mode"):
                     self.capture.set_capture_mode("mic")
                 self.capture.set_muted(self.is_muted)
+                self.is_passthrough = True
+                self._sync_capture_queue_mode()
                 self.capture.start(self.config.input_device)
                 self.virtual_audio.start_stream(
                     sample_rate=self.config.audio.sample_rate,
                     channels=self.config.audio.channels,
                     device_id=self.config.output_device
                 )
-                self.is_passthrough = True
                 self._passthrough_thread = threading.Thread(
                     target=self._passthrough_loop, daemon=True
                 )
@@ -688,6 +730,7 @@ class PipelineCoordinator:
         with self._state_lock:
             was_active = self.is_passthrough
             self.is_passthrough = False
+            self._sync_capture_queue_mode()
             thread = self._passthrough_thread
             self._passthrough_thread = None
 
@@ -721,7 +764,10 @@ class PipelineCoordinator:
     def start_pipeline(self):
         """Khởi động toàn bộ pipeline xử lý âm thanh chuẩn M1 -> M8."""
         if self.is_running:
-            return
+            if self._is_stopping_drain:
+                self.stop_pipeline(resume_passthrough=False, drain_pending=False)
+            else:
+                return
 
         # Dừng chế độ truyền thẳng M2->M8 trước khi bước vào phiên dịch M2->M8 đầy đủ
         self.stop_passthrough()
@@ -732,6 +778,7 @@ class PipelineCoordinator:
         self.is_paused = False
         self.is_tts_playing = False
         self._tts_hangover_until = 0.0
+        self._sync_capture_queue_mode()
         if hasattr(self.capture, "set_capture_mode"):
             self.capture.set_capture_mode(getattr(self.config, "input_mode", "mic"))
 
@@ -750,6 +797,7 @@ class PipelineCoordinator:
         with self._drain_lock:
             self._pause_epoch += 1
             self._is_draining_pause = False
+            self._is_stopping_drain = False
             self._asr_processing_final = False
             self._inflight_tx_count = 0
             self._playing_tts_item = False
@@ -821,6 +869,71 @@ class PipelineCoordinator:
             if self.on_vad:
                 self.on_vad("STANDBY")
 
+    def _flush_vad_on_hold_locked(self, active_session: str) -> None:
+        """Đẩy nốt frame chưa xử lý vào VAD rồi ép chốt phân đoạn đang nói dở (chạy dưới `_vad_flow_lock`)."""
+        suppress_now = getattr(self, "_suppress_capture_on_tts", False) and (
+            self.is_tts_playing or time.time() < self._tts_hangover_until
+        )
+        while (
+            active_session
+            and not self.is_muted
+            and not suppress_now
+            and hasattr(self, "capture")
+            and hasattr(self.capture, "frame_queue")
+        ):
+            try:
+                frame_time, pcm_frame, rms = self.capture.frame_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                result = self.vad.process_frame(
+                    frame_time=frame_time,
+                    pcm_frame=pcm_frame,
+                    rms=rms,
+                    session_id=active_session,
+                )
+            except Exception:
+                break
+            if isinstance(result, tuple) and len(result) == 2 and result[0] is not None:
+                sentence_lats = list(self.current_sentence_latencies)
+                self.current_sentence_latencies = []
+                self._enqueue_final_segment(result[0], active_session, sentence_lats)
+
+        flushed_seg = None
+        if hasattr(self.vad, "flush_active_segment"):
+            flushed_seg = self.vad.flush_active_segment(active_session)
+        elif hasattr(self.vad, "reset"):
+            self.vad.reset()
+
+        if flushed_seg is not None and active_session:
+            sentence_lats = list(self.current_sentence_latencies)
+            self.current_sentence_latencies = []
+            self._enqueue_final_segment(flushed_seg, active_session, sentence_lats)
+
+    def _wait_drain_until_idle(
+        self,
+        expected_epoch: int,
+        predicate: Callable[[], bool],
+        label: str,
+        timeout_sec: float = 25.0,
+    ) -> bool:
+        """Chờ toàn bộ hàng đợi ASR/M5/M6/M7/M8 rút sạch dưới `_drain_lock`."""
+        deadline = time.monotonic() + timeout_sec
+        with self._drain_lock:
+            while (
+                self.is_running
+                and self._pause_epoch == expected_epoch
+                and predicate()
+                and self._has_pending_translation_or_playback_locked()
+            ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning(f"[Controller] Hết thời gian chờ hoàn tất câu cuối khi {label}.")
+                    break
+                self._drain_cv.wait(timeout=min(0.1, remaining))
+
+            return self.is_running and self._pause_epoch == expected_epoch and predicate()
+
     def _enter_paused_passthrough(self, expected_epoch: int):
         """Chuyển hẳn sang trạng thái tạm dừng (truyền thẳng M2->M8 ở chế độ Mic hoặc tạm trả loa thật)."""
         with self._drain_lock:
@@ -857,53 +970,36 @@ class PipelineCoordinator:
 
     def _drain_then_pause(self, expected_epoch: int):
         """Chờ dịch và phát TTS xong nốt câu cuối rồi mới bật luồng passthrough/tạm dừng."""
-        deadline = time.monotonic() + 25.0
-        with self._drain_lock:
-            while (
-                self.is_running
-                and self.is_paused
-                and self._pause_epoch == expected_epoch
-                and self._has_pending_translation_or_playback_locked()
-            ):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    logger.warning("[Controller] Hết thời gian chờ hoàn tất câu cuối khi tạm dừng.")
-                    break
-                self._drain_cv.wait(timeout=min(0.1, remaining))
-
-            if not self.is_running or not self.is_paused or self._pause_epoch != expected_epoch:
+        try:
+            should_finish = self._wait_drain_until_idle(
+                expected_epoch,
+                lambda: self.is_paused and not self._is_stopping_drain,
+                "tạm dừng",
+            )
+            if not should_finish:
                 return
-            self._is_draining_pause = False
-
-        self._clear_live_asr_state()
-        self._enter_paused_passthrough(expected_epoch)
+            self._clear_live_asr_state()
+            self._enter_paused_passthrough(expected_epoch)
+        finally:
+            self._drain_threads.discard(threading.current_thread())
 
     def pause_pipeline(self):
         """Tạm dừng dịch tạm thời; nếu còn câu nói/bản dịch/TTS đang xử lý dở sẽ dịch và phát nốt trước khi bật passthrough."""
-        if not self.is_running or self.is_paused:
+        if not self.is_running or self.is_paused or self._is_stopping_drain:
             return
 
         with self._vad_flow_lock:
-            if not self.is_running or self.is_paused:
+            if not self.is_running or self.is_paused or self._is_stopping_drain:
                 return
             self.is_paused = True
-            active_session = self.current_session_id
-            flushed_seg = None
-            if hasattr(self.vad, "flush_active_segment"):
-                flushed_seg = self.vad.flush_active_segment(active_session)
-            elif hasattr(self.vad, "reset"):
-                self.vad.reset()
-
-            if flushed_seg is not None and active_session:
-                sentence_lats = list(self.current_sentence_latencies)
-                self.current_sentence_latencies = []
-                self._enqueue_final_segment(flushed_seg, active_session, sentence_lats)
+            self._flush_vad_on_hold_locked(self.current_session_id)
 
         with self._drain_lock:
             self._pause_epoch += 1
             pause_epoch = self._pause_epoch
             pending = self._has_pending_translation_or_playback_locked()
             self._is_draining_pause = pending
+            self._drain_cv.notify_all()
 
         if not pending:
             self._clear_live_asr_state()
@@ -915,17 +1011,19 @@ class PipelineCoordinator:
         self._last_live_text = ""
         if self.on_live_asr:
             self.on_live_asr("")
-        self._set_status("Đang hoàn tất câu cuối trước khi tạm dừng...", "processing")
-        threading.Thread(
+        self._set_status("Đang hoàn hoàn câu cuối trước khi tạm dừng..." if False else "Đang hoàn tất câu cuối trước khi tạm dừng...", "processing")
+        t = threading.Thread(
             target=self._drain_then_pause,
             args=(pause_epoch,),
             daemon=True,
             name="pause_drain",
-        ).start()
+        )
+        self._drain_threads.add(t)
+        t.start()
 
     def resume_pipeline(self):
         """Tiếp tục dịch phiên hiện tại sau khi tạm dừng."""
-        if not self.is_running or not self.is_paused:
+        if not self.is_running or not self.is_paused or self._is_stopping_drain:
             return
         with self._drain_lock:
             self._pause_epoch += 1
@@ -957,8 +1055,95 @@ class PipelineCoordinator:
             if self.on_vad:
                 self.on_vad("STANDBY")
 
-    def stop_pipeline(self, resume_passthrough: bool = True):
-        """Dừng pipeline dịch và khôi phục truyền thẳng hoặc loa mặc định hệ thống."""
+    def _finalize_stop_pipeline(self, resume_passthrough: bool = True):
+        """Giải phóng hoàn toàn phiên dịch, dừng worker và khôi phục passthrough/trạng thái rảnh."""
+        try:
+            with self._drain_lock:
+                self._is_draining_pause = False
+                self._asr_processing_final = False
+                self.is_running = False
+                self.is_paused = False
+                self._drain_cv.notify_all()
+
+            self._sync_capture_queue_mode()
+            self.is_tts_playing = False
+            self._tts_hangover_until = 0.0
+            self._last_live_text = ""
+            self._sentence_tracker.reset()
+            if self.on_live_asr:
+                self.on_live_asr("")
+            self._emit_partial("clear", "")
+            self._put_sentinel_nonblocking(self._asr_stage_queue)
+            self._asr_wakeup.set()
+
+            asr_thread = self._asr_worker_thread
+            self._asr_worker_thread = None
+            if asr_thread and asr_thread.is_alive() and asr_thread is not threading.current_thread():
+                asr_thread.join(timeout=0.4)
+
+            proc_thread = self._processing_thread
+            self._processing_thread = None
+            if proc_thread and proc_thread.is_alive() and proc_thread is not threading.current_thread():
+                proc_thread.join(timeout=0.3)
+
+            self._drain_queue(self._asr_stage_queue)
+            self.virtual_audio.stop_stream()
+            if hasattr(self.virtual_audio, "stop_playback_stream"):
+                self.virtual_audio.stop_playback_stream()
+            was_speaker_mode = self._is_speaker_mode()
+            if not self.is_audio_recording():
+                self.capture.stop()
+            if hasattr(self, "system_audio_router"):
+                self.system_audio_router.stop_routing()
+            self._stop_playback_worker()
+            self.scheduler.stop_session()
+            self.current_session_id = ""
+
+            if resume_passthrough and self.start_passthrough():
+                if self.on_vad:
+                    self.on_vad("MUTED" if self.is_muted else "STANDBY")
+                return
+
+            if self.is_audio_recording():
+                try:
+                    self._sync_capture_for_recording(
+                        target_override=self.config.input_device,
+                        force_restart=was_speaker_mode,
+                    )
+                except Exception as exc:
+                    logger.warning(f"[Controller] Không thể duy trì M2 cho ghi âm sau khi dừng dịch: {exc}")
+
+            idle_msg = (
+                "Đã tắt Mic (Muted)"
+                if self.is_muted
+                else ("Sẵn sàng thu âm từ Loa (Tắt passthrough tránh lặp âm)" if self._is_speaker_mode() else "Sẵn sàng thu âm")
+            )
+            self._set_status(idle_msg, "muted" if self.is_muted else "normal")
+            if self.on_vad:
+                self.on_vad("STANDBY")
+            if self.on_volume:
+                self.on_volume(0, 0.0)
+        finally:
+            with self._drain_lock:
+                self._is_stopping_drain = False
+                self._drain_cv.notify_all()
+
+    def _drain_then_stop(self, expected_epoch: int, resume_passthrough: bool):
+        """Chờ dịch và phát nốt câu cuối rồi mới dừng hẳn pipeline."""
+        try:
+            should_finish = self._wait_drain_until_idle(
+                expected_epoch,
+                lambda: self._is_stopping_drain,
+                "dừng",
+            )
+            if not should_finish:
+                return
+            self._finalize_stop_pipeline(resume_passthrough=resume_passthrough)
+        finally:
+            self._drain_threads.discard(threading.current_thread())
+
+    def stop_pipeline(self, resume_passthrough: bool = True, drain_pending: Optional[bool] = None):
+        """Dừng pipeline dịch; nếu còn câu nói đang xử lý và cho phép rút, dịch & phát nốt trước khi dừng."""
         if not self.is_running:
             if not resume_passthrough:
                 self.stop_passthrough()
@@ -966,80 +1151,55 @@ class PipelineCoordinator:
                 self.system_audio_router.stop_routing()
             return
 
-        with self._drain_lock:
-            self._pause_epoch += 1
-            self._is_draining_pause = False
-            self._asr_processing_final = False
-            self._drain_cv.notify_all()
-
-        self.is_running = False
-        self.is_paused = False
-        self.is_tts_playing = False
-        self._tts_hangover_until = 0.0
-        self._last_live_text = ""
-        self._sentence_tracker.reset()
-        if self.on_live_asr:
-            self.on_live_asr("")
-        self._emit_partial("clear", "")
-        self._put_sentinel_nonblocking(self._asr_stage_queue)
-        self._asr_wakeup.set()
-
-        asr_thread = self._asr_worker_thread
-        self._asr_worker_thread = None
-        if asr_thread and asr_thread.is_alive() and asr_thread is not threading.current_thread():
-            asr_thread.join(timeout=0.4)
-
-        proc_thread = self._processing_thread
-        self._processing_thread = None
-        if proc_thread and proc_thread.is_alive() and proc_thread is not threading.current_thread():
-            proc_thread.join(timeout=0.3)
-
-        while not self._asr_stage_queue.empty():
-            try:
-                self._asr_stage_queue.get_nowait()
-            except queue.Empty:
-                break
-        self.virtual_audio.stop_stream()
-        if hasattr(self.virtual_audio, "stop_playback_stream"):
-            self.virtual_audio.stop_playback_stream()
-        was_speaker_mode = self._is_speaker_mode()
-        if not self.is_audio_recording():
-            self.capture.stop()
-        if hasattr(self, "system_audio_router"):
-            self.system_audio_router.stop_routing()
-        self._stop_playback_worker()
-        self.scheduler.stop_session()
-        self.current_session_id = ""
-
-        if resume_passthrough and self.start_passthrough():
-            if self.on_vad:
-                self.on_vad("MUTED" if self.is_muted else "STANDBY")
+        should_drain = bool(resume_passthrough) if drain_pending is None else bool(drain_pending)
+        if not should_drain:
+            with self._drain_lock:
+                self._pause_epoch += 1
+                self._is_draining_pause = False
+                self._is_stopping_drain = False
+                self._drain_cv.notify_all()
+            self._finalize_stop_pipeline(resume_passthrough=resume_passthrough)
             return
 
-        if self.is_audio_recording():
-            try:
-                self._sync_capture_for_recording(
-                    target_override=self.config.input_device,
-                    force_restart=was_speaker_mode,
-                )
-            except Exception as exc:
-                logger.warning(f"[Controller] Không thể duy trì M2 cho ghi âm sau khi dừng dịch: {exc}")
+        with self._vad_flow_lock:
+            if not self.is_running:
+                return
+            self._is_stopping_drain = True
+            self._flush_vad_on_hold_locked(self.current_session_id)
 
-        idle_msg = (
-            "Đã tắt Mic (Muted)"
-            if self.is_muted
-            else ("Sẵn sàng thu âm từ Loa (Tắt passthrough tránh lặp âm)" if self._is_speaker_mode() else "Sẵn sàng thu âm")
+        with self._drain_lock:
+            self._pause_epoch += 1
+            stop_epoch = self._pause_epoch
+            self._is_draining_pause = False
+            pending = self._has_pending_translation_or_playback_locked()
+            self._is_stopping_drain = pending
+            self._drain_cv.notify_all()
+
+        if not pending:
+            self._finalize_stop_pipeline(resume_passthrough=resume_passthrough)
+            return
+
+        self._sentence_tracker.reset()
+        self._last_live_text = ""
+        if self.on_live_asr:
+            self.on_live_asr("")
+        self._set_status("Đang hoàn tất câu cuối trước khi dừng...", "processing")
+        t = threading.Thread(
+            target=self._drain_then_stop,
+            args=(stop_epoch, resume_passthrough),
+            daemon=True,
+            name="stop_drain",
         )
-        self._set_status(idle_msg, "muted" if self.is_muted else "normal")
-        if self.on_vad:
-            self.on_vad("STANDBY")
-        if self.on_volume:
-            self.on_volume(0, 0.0)
+        self._drain_threads.add(t)
+        t.start()
 
     def close(self):
         """Dừng hoàn toàn pipeline, passthrough M2->M8, ghi âm tạm và giải phóng endpoint ảo."""
         self.discard_audio_recording()
-        self.stop_pipeline(resume_passthrough=False)
+        self.stop_pipeline(resume_passthrough=False, drain_pending=False)
+        for t in list(self._drain_threads):
+            if t.is_alive() and t is not threading.current_thread():
+                t.join(timeout=0.5)
         self.stop_passthrough()
         if hasattr(self, "_executor") and self._executor:
             try:
@@ -1081,6 +1241,14 @@ class PipelineCoordinator:
                 )
         return self.is_muted
 
+    @staticmethod
+    def _same_device_selection(a: Optional[str], b: Optional[str]) -> bool:
+        if a == b:
+            return True
+        pa = parse_pipewire_target_id(a)
+        pb = parse_pipewire_target_id(b)
+        return (pa is not None) and (pa == pb)
+
     def update_config(
         self,
         src_lang: Optional[str] = None,
@@ -1096,7 +1264,7 @@ class PipelineCoordinator:
         deepl_key: Optional[str] = None,
         enable_voice_translation: Optional[bool] = None
     ):
-        """Cập nhật cấu hình. Nếu đang chạy và đổi chế độ/thiết bị, khởi động lại luồng âm thanh."""
+        """Cập nhật cấu hình an toàn luồng. Chỉ restart capture/router khi nguồn/đích thiết bị thực sự thay đổi."""
         normalized_mode = None
         if input_mode is not None:
             normalized_mode = "speaker" if str(input_mode).strip().lower() == "speaker" else "mic"
@@ -1105,47 +1273,79 @@ class PipelineCoordinator:
             normalized_mode is not None
             and normalized_mode != getattr(self.config, "input_mode", "mic")
         )
+        next_input = None if (mode_changed and normalized_mode == "mic" and input_dev is None) else input_dev
         device_changed = (
-            mode_changed or
-            (input_dev is not None and input_dev != self.config.input_device) or
-            (output_dev is not None and output_dev != self.config.output_device)
+            mode_changed
+            or (next_input is not None and not self._same_device_selection(next_input, self.config.input_device))
+            or (output_dev is not None and not self._same_device_selection(output_dev, self.config.output_device))
         )
+
+        prev_src_lang = self.config.src_lang
+        prev_asr_engine = self.config.asr.engine
+        src_lang_changed = bool(src_lang and src_lang != prev_src_lang)
+        asr_engine_changed = bool(asr_engine is not None and asr_engine != prev_asr_engine)
+
+        dirty = any([
+            mode_changed,
+            device_changed,
+            src_lang_changed,
+            asr_engine_changed,
+            bool(tgt_lang and tgt_lang != self.config.tgt_lang),
+            bool(voice and voice != self.config.selected_voice),
+            bool(volume is not None and volume != self.config.volume),
+            bool(mt_engine is not None and mt_engine != self.config.mt.engine),
+            bool(tts_engine is not None and tts_engine != self.config.tts_engine),
+            bool(deepl_key is not None and deepl_key != self.config.mt.deepl_key),
+            bool(
+                enable_voice_translation is not None
+                and bool(enable_voice_translation) != bool(getattr(self.config, "enable_voice_translation", True))
+            ),
+        ])
+
         was_running = self.is_running and device_changed
         was_paused = self.is_paused and was_running
         was_passthrough = (not self.is_running) and self.is_passthrough and device_changed
         if was_running:
-            self.stop_pipeline(resume_passthrough=False)
+            self.stop_pipeline(resume_passthrough=False, drain_pending=False)
         elif was_passthrough:
             self.stop_passthrough()
 
         if enable_voice_translation is not None:
             self.config.enable_voice_translation = enable_voice_translation
 
-        if src_lang:
-            self.config.src_lang = src_lang
+        if src_lang_changed or asr_engine_changed:
+            if self.is_running and not was_running:
+                with self._vad_flow_lock:
+                    if hasattr(self.vad, "reset"):
+                        self.vad.reset()
+                    self._clear_live_asr_state()
+                    self._drain_queue(self._asr_stage_queue)
+            if src_lang:
+                self.config.src_lang = src_lang
+            if asr_engine is not None:
+                self.config.asr.engine = asr_engine
             if hasattr(self.asr, "set_engine"):
-                self.asr.set_engine(self.config.asr.engine, src_lang=src_lang)
+                self.asr.set_engine(self.config.asr.engine, src_lang=self.config.src_lang)
 
         if tgt_lang:
             self.config.tgt_lang = tgt_lang
             if hasattr(self, "summary_manager"):
                 self.summary_manager.set_target_lang(tgt_lang)
-        if voice: self.config.selected_voice = voice
-        if volume is not None: self.config.volume = volume
+        if voice:
+            self.config.selected_voice = voice
+        if volume is not None:
+            self.config.volume = volume
         if normalized_mode is not None:
             self.config.input_mode = normalized_mode
             if hasattr(self.capture, "set_capture_mode"):
                 self.capture.set_capture_mode(normalized_mode)
-        if input_dev is not None: self.config.input_device = input_dev
+        if input_dev is not None:
+            self.config.input_device = input_dev
         elif mode_changed and normalized_mode == "mic":
             self.config.input_device = None
-        if output_dev is not None: self.config.output_device = output_dev
+        if output_dev is not None:
+            self.config.output_device = output_dev
         self._update_capture_suppression()
-
-        if asr_engine is not None and asr_engine != self.config.asr.engine:
-            self.config.asr.engine = asr_engine
-            if hasattr(self.asr, "set_engine"):
-                self.asr.set_engine(asr_engine, src_lang=self.config.src_lang)
 
         if mt_engine is not None and hasattr(self, "translator"):
             self.config.mt.engine = mt_engine
@@ -1159,8 +1359,9 @@ class PipelineCoordinator:
             if hasattr(self, "translator"):
                 self.translator.set_deepl_credentials(api_key=deepl_key)
 
-        # Lưu tự động cấu hình người dùng
-        self.config.save_user_settings()
+        # Chỉ lưu lại settings khi cấu hình thực sự thay đổi
+        if dirty:
+            self.config.save_user_settings()
 
         if was_running:
             self.start_pipeline()
@@ -1195,15 +1396,21 @@ class PipelineCoordinator:
             except queue.Empty:
                 continue
 
-            # 1. Khi đang tạm dừng: truyền thẳng âm thanh gốc M2 -> M8 ở chế độ Mic (nhưng chờ câu cuối TTS phát xong hẳn)
-            if self.is_paused:
+            # 1. Khi đang tạm dừng hoặc rút câu cuối trước khi dừng: không phân đoạn VAD mới
+            if self.is_paused or self._is_stopping_drain:
                 prev_vad_state = None
                 while self.capture.frame_queue.qsize() > 8:
                     try:
                         _, pcm_frame, _ = self.capture.frame_queue.get_nowait()
                     except queue.Empty:
                         break
-                if not self._is_draining_pause and not self._is_speaker_mode() and not self.is_tts_playing and not self._playing_tts_item:
+                if (
+                    not self._is_draining_pause
+                    and not self._is_stopping_drain
+                    and not self._is_speaker_mode()
+                    and not self.is_tts_playing
+                    and not self._playing_tts_item
+                ):
                     self._write_passthrough_frame(pcm_frame)
                 continue
 
@@ -1224,7 +1431,7 @@ class PipelineCoordinator:
 
             # M3: VAD Phân đoạn câu nói (đồng bộ khóa với thao tác flush khi bấm Tạm dừng)
             with self._vad_flow_lock:
-                if self.is_paused or self.current_session_id != active_session:
+                if self.is_paused or self._is_stopping_drain or self.current_session_id != active_session:
                     continue
                 segment, vad_state = self.vad.process_frame(
                     frame_time=frame_time,
@@ -1367,7 +1574,7 @@ class PipelineCoordinator:
             return True, time.perf_counter() - t_start
 
         decode_wall = time.perf_counter() - t_start
-        if not self.is_running or active_session != self.current_session_id or self.is_paused or self.is_muted:
+        if not self.is_running or active_session != self.current_session_id or self.is_paused or self._is_stopping_drain or self.is_muted:
             return True, decode_wall
         if not post_text:
             return True, decode_wall
@@ -1448,7 +1655,7 @@ class PipelineCoordinator:
             self._clear_live_asr_state()
 
         if not post_text or session_id != self.current_session_id:
-            if self.is_running and session_id == self.current_session_id and not self.is_paused and not self.is_muted:
+            if self.is_running and session_id == self.current_session_id and not self.is_paused and not self._is_stopping_drain and not self.is_muted:
                 if not getattr(self.vad, "is_speaking", False):
                     self._set_status("Đang thu âm từ Loa..." if self._is_speaker_mode() else "Đang lắng nghe...", "streaming")
             return
@@ -1501,7 +1708,7 @@ class PipelineCoordinator:
             if drained_final:
                 continue
 
-            if not self.is_paused and not self.is_muted and getattr(self.vad, "is_speaking", False):
+            if not self.is_paused and not self._is_stopping_drain and not self.is_muted and getattr(self.vad, "is_speaking", False):
                 base_hop = max(0.03, float(getattr(self.config.asr, "streaming_hop_ms", 400)) / 1000.0)
                 adaptive_hop = max(base_hop, last_decode_sec * 1.15)
                 if (time.monotonic() - last_hop_time) >= adaptive_hop:
@@ -1610,10 +1817,13 @@ class PipelineCoordinator:
         elif not mt_error:
             self._emit_partial("translated", tgt_text, session_id=session_id)
 
-        # M6 & M7: Tổng hợp giọng nói TTS và lập lịch phát ra mic ảo
+        # M6 & M7: Tổng hợp giọng nói TTS và phát hành bản dịch lên UI trước khi đẩy lịch phát M8
         tts_duration = 0.0
         tts_error = None
-        if getattr(self.config, "enable_voice_translation", True) and tgt_text.strip():
+        ready_tts_pcm = None
+        ready_tts_sr = 0
+        want_tts = bool(getattr(self.config, "enable_voice_translation", True) and tgt_text.strip())
+        if want_tts:
             self._set_status("Đang tổng hợp giọng nói (TTS)...", "processing")
             try:
                 tts_pcm, tts_sr, tts_dur = self.tts.synthesize(
@@ -1629,30 +1839,22 @@ class PipelineCoordinator:
                     self.scheduler.skip_segment(session_id, commit_id)
                     return
                 if len(tts_pcm) > 0:
-                    self.scheduler.submit_segment(
-                        session_id=session_id,
-                        segment_id=commit_id,
-                        audio_pcm=tts_pcm,
-                        sample_rate=tts_sr,
-                        volume_pct=self.config.volume
-                    )
+                    ready_tts_pcm = tts_pcm
+                    ready_tts_sr = tts_sr
                 else:
                     tts_error = err_msg or "Không tạo được âm thanh"
                     self._set_status(f"TTS lỗi: {tts_error}", "error")
-                    self.scheduler.skip_segment(session_id, commit_id)
             except Exception as e_tts:
-                self.scheduler.skip_segment(session_id, commit_id)
                 if not self.is_running or session_id != self.current_session_id:
+                    self.scheduler.skip_segment(session_id, commit_id)
                     return
                 tts_error = str(e_tts)
                 self._set_status(f"TTS lỗi: {tts_error}", "error")
-        else:
-            self.scheduler.skip_segment(session_id, commit_id)
-            if not mt_error and self.is_running and session_id == self.current_session_id and not self.is_paused and not self.is_muted:
-                if not getattr(self.vad, "is_speaking", False):
-                    self._set_status("Đang lắng nghe...", "streaming")
+        elif not mt_error and self.is_running and session_id == self.current_session_id and not self.is_paused and not self._is_stopping_drain and not self.is_muted:
+            if not getattr(self.vad, "is_speaking", False):
+                self._set_status("Đang lắng nghe...", "streaming")
 
-        # Đo đạc độ trễ đầu cuối cho câu nói này (từ lúc kết thúc âm thanh đến khi dịch xong)
+        # Đo đạc độ trễ đầu cuối cho câu nói này (từ lúc kết thúc âm thanh đến khi hoàn tất dịch/TTS)
         raw_e2e = time.time() - seg_end_time
         if raw_e2e < 0 or raw_e2e > 3600:
             end_to_end_latency = round(asr_duration + trans_duration + tts_duration + 0.05, 3)
@@ -1707,12 +1909,23 @@ class PipelineCoordinator:
             "p95_latency": round(p90_latency, 3)
         }
 
-        # Cập nhật kết quả lên UI: Văn bản gốc (ASR M4) và Bản dịch (M5)
+        # Cập nhật UI TRƯỚC khi submit âm thanh vào scheduler để không bao giờ kẹt "⏳ Đang dịch..." khi bắt đầu phát
         if session_id == self.current_session_id:
             if hasattr(self, "summary_manager"):
                 self.summary_manager.add_utterance(src_text, tgt_text)
             if self.on_transcript:
                 self.on_transcript(src_text, tgt_text, metrics)
+
+        if ready_tts_pcm is not None:
+            self.scheduler.submit_segment(
+                session_id=session_id,
+                segment_id=commit_id,
+                audio_pcm=ready_tts_pcm,
+                sample_rate=ready_tts_sr,
+                volume_pct=self.config.volume
+            )
+        else:
+            self.scheduler.skip_segment(session_id, commit_id)
 
     def _handle_playback_ready(self, segment_id: int, pcm_to_play: np.ndarray, duration: float):
         """M8: Nhận âm thanh tuần tự từ M7 và đưa vào hàng đợi phát M8."""

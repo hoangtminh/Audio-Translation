@@ -119,14 +119,15 @@ class SpeechRecognizer:
                 engine_name=self.active_engine_name,
             )
 
-        self.ensure_loaded(language=language)
-
-        if self._active_engine and self._active_engine.is_available:
-            return self._active_engine.transcribe(
-                audio_data=audio_pcm,
-                sample_rate=sample_rate,
-                language=language,
-                word_timestamps=need_timestamps,
-            )
+        with self._lock:
+            self.ensure_loaded(language=language)
+            engine = self._active_engine
+            if engine and engine.is_available:
+                return engine.transcribe(
+                    audio_data=audio_pcm,
+                    sample_rate=sample_rate,
+                    language=language,
+                    word_timestamps=need_timestamps,
+                )
 
         return ASRResult(text="", language=language, duration_sec=0.0, latency_ms=0.0)

@@ -123,6 +123,102 @@ def _is_aec_source(name: str) -> bool:
     )
 
 
+_HEADSET_TOKENS = (
+    "headset",
+    "headphone",
+    "headphones",
+    "earphone",
+    "earphones",
+    "earbud",
+    "earbuds",
+    "airpods",
+    "freebuds",
+    "galaxy buds",
+    "handsfree",
+    "hands-free",
+    "hfp",
+    "hsp",
+    "bluez",
+    "bluetooth",
+    "tai nghe",
+    "jabra",
+    "plantronics",
+    "poly ",
+    "hyperx",
+    "steelseries",
+    "razer",
+    "corsair",
+    "sony wh-",
+    "sony wf-",
+    "shokz",
+    "bose qc",
+    "quietcomfort",
+    "logitech h",
+    "logitech g",
+    "arctis",
+    "cloud ii",
+    "cloud alpha",
+)
+
+
+def is_headset_device(name: str) -> bool:
+    """Nhận diện thiết bị tai nghe (USB Headset / Bluetooth / Earbuds), loại trừ node ảo/nội bộ."""
+    lower = (name or "").strip().lower()
+    if not lower or _is_blocked_loopback_source(lower) or _is_aec_source(lower):
+        return False
+    return any(tok in lower for tok in _HEADSET_TOKENS)
+
+
+def _strip_wpctl_entry_tags(line_content: str) -> str:
+    """Loại bỏ tag `[vol: ...]` hoặc `[Audio/Source|Sink]` ở cuối dòng `wpctl status`."""
+    cleaned = re.sub(r"\s*\[vol:[^\]]*\]\s*$", "", line_content or "")
+    cleaned = re.sub(r"\s*\[Audio/(?:Source|Sink)\]\s*$", "", cleaned)
+    return cleaned.strip()
+
+
+def find_preferred_headset(
+    devices: List[Dict],
+    exclude_ids: Optional[Set[str]] = None,
+) -> Optional[Dict]:
+    """Trả về thiết bị tai nghe đầu tiên khớp trong danh sách (tùy chọn lọc theo `exclude_ids`)."""
+    excluded = exclude_ids or set()
+    for dev in devices or []:
+        dev_id = str(dev.get("id", ""))
+        if dev_id in excluded:
+            continue
+        raw = str(dev.get("raw_name") or dev.get("name") or "")
+        if dev.get("is_headset") or is_headset_device(raw):
+            return dev
+    return None
+
+
+def match_device_by_id_or_name(
+    devices: List[Dict],
+    target_id_or_name: Optional[str],
+    fallback_name: Optional[str] = None,
+) -> Optional[Dict]:
+    """Tìm thiết bị theo ID chính xác, sau đó fallback sang so khớp `raw_name` khi PipeWire đổi số ID."""
+    if not devices:
+        return None
+    if target_id_or_name is not None:
+        target_str = str(target_id_or_name)
+        target_parsed = parse_pipewire_target_id(target_str)
+        for dev in devices:
+            dev_id = str(dev.get("id", ""))
+            if dev_id == target_str or (target_parsed and dev_id == target_parsed):
+                return dev
+    if fallback_name:
+        norm_fallback = fallback_name.strip().lower()
+        for dev in devices:
+            raw = str(dev.get("raw_name") or "").strip().lower()
+            name = str(dev.get("name") or "").strip().lower()
+            if raw and raw == norm_fallback:
+                return dev
+            if norm_fallback and norm_fallback in name:
+                return dev
+    return None
+
+
 def _insert_prioritized_device(devices: List[Dict], dev_dict: Dict) -> None:
     """Chèn thiết bị vào đầu nếu là AEC hoặc Default (sau AEC), ngược lại thêm cuối."""
     if dev_dict.get("is_aec"):
@@ -197,7 +293,8 @@ def _parse_wpctl_devices(stdout: str, device_type: str = "source") -> List[Dict]
         if not (is_target_section or is_filter_entry):
             continue
 
-        m = re.match(r"^(\*?)\s*(\d+)\.\s+([^\[]+)", line_content)
+        entry_no_tags = _strip_wpctl_entry_tags(line_content)
+        m = re.match(r"^(\*?)\s*(\d+)\.\s+(.+)$", entry_no_tags)
         if not m:
             continue
 
@@ -217,10 +314,12 @@ def _parse_wpctl_devices(stdout: str, device_type: str = "source") -> List[Dict]
             dev_dict = {
                 "id": dev_id,
                 "name": f"[{dev_id}] {raw_name}" + (" (Default)" if is_default else ""),
+                "raw_name": raw_name,
                 "channels": default_channels,
                 "sample_rate": default_rate,
                 "is_default": is_default,
                 "is_aec": is_aec,
+                "is_headset": is_headset_device(raw_name),
             }
             _insert_prioritized_device(devices, dev_dict)
             continue
@@ -237,10 +336,12 @@ def _parse_wpctl_devices(stdout: str, device_type: str = "source") -> List[Dict]
             dev_dict = {
                 "id": dev_id,
                 "name": f"[{dev_id}] {dev_name}" + (" (Default)" if is_default else ""),
+                "raw_name": dev_name,
                 "channels": 1,
                 "sample_rate": 16000,
                 "is_default": is_default,
                 "is_aec": is_aec,
+                "is_headset": (not is_aec) and is_headset_device(dev_name),
             }
             _insert_prioritized_device(devices, dev_dict)
         else:
@@ -251,9 +352,11 @@ def _parse_wpctl_devices(stdout: str, device_type: str = "source") -> List[Dict]
             dev_dict = {
                 "id": dev_id,
                 "name": f"[{dev_id}] PipeWire Virtual Mic Sink" if is_virtual else f"[{dev_id}] {raw_name}",
+                "raw_name": raw_name,
                 "channels": 2,
                 "sample_rate": 48000,
                 "is_default": is_virtual,
+                "is_headset": (not is_virtual) and is_headset_device(raw_name),
             }
             if is_virtual:
                 devices.insert(0, dev_dict)
@@ -367,13 +470,15 @@ def extract_speaker_input_devices(sinks: List[Dict]) -> List[Dict]:
         if not dev_id or dev_id in seen_ids:
             continue
         seen_ids.add(dev_id)
+        raw_name = str(dev.get("raw_name") or dev_name)
         item = {
             "id": dev_id,
             "name": f"[Loa] {dev_name}",
-            "raw_name": dev_name,
+            "raw_name": raw_name,
             "channels": int(dev.get("channels", 2)),
             "sample_rate": int(dev.get("sample_rate", 48000)),
             "is_default": bool(dev.get("is_default", False)),
+            "is_headset": bool(dev.get("is_headset", False)) or is_headset_device(raw_name),
             "is_speaker_monitor": True,
         }
         if item["is_default"]:

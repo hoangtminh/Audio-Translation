@@ -30,6 +30,7 @@ class AudioCapture:
         on_volume_callback: Optional[Callable[[int, float], None]] = None,
         on_audio_frame_callback: Optional[Callable[[np.ndarray], None]] = None,
         on_buffer_overflow_callback: Optional[Callable[[str], None]] = None,
+        on_error_callback: Optional[Callable[[str], None]] = None,
     ):
         self.sample_rate = sample_rate
         self.frame_duration_ms = frame_duration_ms
@@ -40,6 +41,7 @@ class AudioCapture:
         self.on_volume = on_volume_callback
         self.on_audio_frame = on_audio_frame_callback
         self.on_buffer_overflow = on_buffer_overflow_callback
+        self.on_error = on_error_callback
         self._last_overflow_report: float = 0.0
 
         # Bộ điều phối nguồn thu WebRTC AEC3 cấp hệ điều hành kèm lọc thông cao 80Hz
@@ -51,6 +53,8 @@ class AudioCapture:
         )
 
         self.frame_queue = queue.Queue(maxsize=1000)
+        self._queue_enabled: bool = True
+        self._stop_requested: bool = False
         self.is_recording = False
         self.is_muted = False
         self.capture_mode: str = "mic"  # "mic" | "speaker"
@@ -69,6 +73,16 @@ class AudioCapture:
     def set_capture_mode(self, mode: str) -> None:
         """Thiết lập chế độ nguồn thu: 'mic' (Microphone/AEC) hoặc 'speaker' (Âm thanh hệ thống từ Loa)."""
         self.capture_mode = "speaker" if str(mode or "").strip().lower() == "speaker" else "mic"
+
+    def set_queue_enabled(self, enabled: bool) -> None:
+        """Bật/tắt đẩy frame vào `frame_queue` (tắt khi chỉ ghi âm WAV độc lập để tránh đầy đệm sau 30s)."""
+        self._queue_enabled = bool(enabled)
+        if not self._queue_enabled:
+            while not self.frame_queue.empty():
+                try:
+                    self.frame_queue.get_nowait()
+                except queue.Empty:
+                    break
 
     @staticmethod
     def _clean_numeric_or_node_id(device_id: Optional[str]) -> Optional[str]:
@@ -110,6 +124,7 @@ class AudioCapture:
         if self.is_recording:
             return
 
+        self._stop_requested = False
         self.is_recording = True
         self.current_device_id = device_id
 
@@ -163,7 +178,7 @@ class AudioCapture:
         return subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             bufsize=self.bytes_per_chunk * 4,
         )
 
@@ -175,25 +190,38 @@ class AudioCapture:
             return
 
         bytes_needed = self.bytes_per_chunk
+        pending_buf = bytearray()
+        unexpected_exit = False
 
-        while self.is_recording:
+        while self.is_recording and not self._stop_requested:
             try:
-                raw_chunk = proc.stdout.read(bytes_needed)
-                if not raw_chunk or len(raw_chunk) < bytes_needed:
+                need = bytes_needed - len(pending_buf)
+                raw_chunk = proc.stdout.read(need)
+                if not raw_chunk:
                     if proc.poll() is not None:
+                        unexpected_exit = (not self._stop_requested)
                         break
                     time.sleep(0.005)
                     continue
 
+                pending_buf.extend(raw_chunk)
+                if len(pending_buf) < bytes_needed:
+                    if proc.poll() is not None:
+                        unexpected_exit = (not self._stop_requested)
+                        break
+                    continue
+
+                frame_bytes = bytes(pending_buf[:bytes_needed])
+                del pending_buf[:bytes_needed]
                 now = time.time()
 
                 if self.is_muted:
-                    pcm = np.zeros(self.chunk_size, dtype=np.float32)
+                    pcm = np.zeros(self.chunk_size * self.channels, dtype=np.float32)
                     volume = 0
                     rms = 0.0
                 else:
                     # Chuyển đổi 16-bit PCM sang chuẩn hóa float32 [-1.0, 1.0]
-                    raw_int16 = np.frombuffer(raw_chunk, dtype=np.int16)
+                    raw_int16 = np.frombuffer(frame_bytes, dtype=np.int16)
                     pcm = raw_int16.astype(np.float32) / 32768.0
 
                     # Áp dụng lọc DC Offset & thông cao 80Hz (khử vọng WebRTC AEC3 chạy ở PipeWire)
@@ -212,28 +240,36 @@ class AudioCapture:
                     except Exception:
                         pass
 
-                try:
-                    self.frame_queue.put_nowait((now, pcm, rms))
-                except queue.Full:
+                if self._queue_enabled:
                     try:
-                        self.frame_queue.get_nowait()
                         self.frame_queue.put_nowait((now, pcm, rms))
-                    except Exception:
-                        pass
-                    if self.on_buffer_overflow and (now - self._last_overflow_report) >= 3.0:
-                        self._last_overflow_report = now
+                    except queue.Full:
                         try:
-                            self.on_buffer_overflow("Bộ đệm thu âm đầu vào bị đầy (quá tải hàng đợi frame)")
+                            self.frame_queue.get_nowait()
+                            self.frame_queue.put_nowait((now, pcm, rms))
                         except Exception:
                             pass
+                        if self.on_buffer_overflow and (now - self._last_overflow_report) >= 3.0:
+                            self._last_overflow_report = now
+                            try:
+                                self.on_buffer_overflow("Bộ đệm thu âm đầu vào bị đầy (quá tải hàng đợi frame)")
+                            except Exception:
+                                pass
 
             except Exception:
+                unexpected_exit = (not self._stop_requested)
                 break
 
         self.is_recording = False
+        if unexpected_exit and self.on_error:
+            try:
+                self.on_error("Thiết bị thu âm đã ngắt kết nối hoặc luồng PipeWire dừng đột ngột")
+            except Exception:
+                pass
 
     def stop(self):
         """Dừng tiến trình thu âm và giải phóng tài nguyên."""
+        self._stop_requested = True
         self.is_recording = False
         proc = self._record_process
         self._record_process = None

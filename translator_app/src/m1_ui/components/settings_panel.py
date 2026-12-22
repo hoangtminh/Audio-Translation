@@ -1,6 +1,6 @@
 
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 try:
     from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSizePolicy
     from PyQt6.QtCore import Qt, pyqtSignal as Signal, QSize
@@ -37,7 +37,12 @@ from src.m1_ui.components.media_controls import (
     apply_translation_button_state,
 )
 from src.core.config import LanguageVoiceConfig
-from src.core.device_utils import _is_virtual_translator_sink, extract_speaker_input_devices
+from src.core.device_utils import (
+    _is_virtual_translator_sink,
+    extract_speaker_input_devices,
+    find_preferred_headset,
+    match_device_by_id_or_name,
+)
 
 Qt_Horizontal = getattr(Qt.Orientation, "Horizontal", getattr(Qt, "Horizontal", None))
 Font_Bold = getattr(QFont.Weight, "Bold", getattr(QFont, "Bold", 75))
@@ -86,8 +91,18 @@ if PYQT6_AVAILABLE:
             self._speaker_devices: List[Dict] = []
             self._output_devices: List[Dict] = []
             self._last_device_by_mode: Dict[str, Optional[str]] = {"mic": None, "speaker": None}
+            self._last_device_name_by_mode: Dict[str, Optional[str]] = {"mic": None, "speaker": None}
             self._last_output_device: Optional[str] = None
             self._last_output_by_mode: Dict[str, Optional[str]] = {"mic": None, "speaker": None}
+            self._last_output_name_by_mode: Dict[str, Optional[str]] = {"mic": None, "speaker": None}
+            self._known_mic_ids: Optional[Set[str]] = None
+            self._known_speaker_ids: Optional[Set[str]] = None
+            self._known_output_ids: Optional[Set[str]] = None
+            self.last_reload_info: Dict[str, Optional[object]] = {
+                "changed": False,
+                "auto_switched_headset": None,
+                "disconnected_device": None,
+            }
             self._init_ui()
 
         def _init_ui(self):
@@ -623,6 +638,9 @@ if PYQT6_AVAILABLE:
                     self.cb_sink.setCurrentIndex(0)
             self._last_output_device = self.cb_sink.currentData()
             self._last_output_by_mode[mode] = self._last_output_device
+            cur_out_dev = next((d for d in self._output_devices if str(d.get("id", d.get("name"))) == str(self._last_output_device)), None)
+            if cur_out_dev:
+                self._last_output_name_by_mode[mode] = str(cur_out_dev.get("raw_name") or cur_out_dev.get("name") or "")
             self.cb_sink.blockSignals(False)
 
         def set_input_mode(self, mode: str, device_id: Optional[str] = None, emit_signal: bool = False):
@@ -659,13 +677,22 @@ if PYQT6_AVAILABLE:
 
         def _on_input_device_changed(self):
             if hasattr(self, "cb_mic"):
-                self._last_device_by_mode[self._input_mode] = self.cb_mic.currentData()
+                cur_id = self.cb_mic.currentData()
+                self._last_device_by_mode[self._input_mode] = cur_id
+                active_list = self._speaker_devices if self._input_mode == "speaker" else self._mic_devices
+                matched = match_device_by_id_or_name(active_list, cur_id)
+                if matched:
+                    self._last_device_name_by_mode[self._input_mode] = str(matched.get("raw_name") or matched.get("name") or "")
             self._emit_settings_changed()
 
         def _on_output_device_changed(self):
             if hasattr(self, "cb_sink"):
-                self._last_output_device = self.cb_sink.currentData()
-                self._last_output_by_mode[self._input_mode] = self._last_output_device
+                cur_id = self.cb_sink.currentData()
+                self._last_output_device = cur_id
+                self._last_output_by_mode[self._input_mode] = cur_id
+                matched = match_device_by_id_or_name(self._output_devices, cur_id)
+                if matched:
+                    self._last_output_name_by_mode[self._input_mode] = str(matched.get("raw_name") or matched.get("name") or "")
             self._emit_settings_changed()
 
         def _sync_input_device_combo(self, prefer_device: Optional[str] = None):
@@ -703,6 +730,10 @@ if PYQT6_AVAILABLE:
             elif self.cb_mic.count() > 0:
                 self.cb_mic.setCurrentIndex(0)
             self._last_device_by_mode[mode] = self.cb_mic.currentData()
+            active_list = self._speaker_devices if mode == "speaker" else self._mic_devices
+            matched = match_device_by_id_or_name(active_list, self._last_device_by_mode[mode])
+            if matched:
+                self._last_device_name_by_mode[mode] = str(matched.get("raw_name") or matched.get("name") or "")
             self.cb_mic.blockSignals(False)
 
         def reload_devices(
@@ -710,11 +741,17 @@ if PYQT6_AVAILABLE:
             input_devices: List[Dict],
             output_devices: List[Dict],
             speaker_devices: Optional[List[Dict]] = None,
+            auto_select_headset: bool = False,
         ):
-            """Cập nhật danh sách thiết bị Microphone, Loa hệ thống và Output Sink."""
+            """Cập nhật danh sách thiết bị; tự ưu tiên tai nghe khi mới kết nối và chỉ emit khi lựa chọn thực tế đổi."""
             cur_mode = self.get_input_mode()
-            cur_input = self.cb_mic.currentData() if self.cb_mic.count() > 0 else self._last_device_by_mode.get(cur_mode)
-            cur_sink = self.cb_sink.currentData() if self.cb_sink.count() > 0 else (
+            had_prev_mic = self.cb_mic.count() > 0
+            had_prev_sink = self.cb_sink.count() > 0
+            prev_effective_input = self.cb_mic.currentData() if had_prev_mic else None
+            prev_effective_output = self.cb_sink.currentData() if had_prev_sink else None
+
+            cur_input = prev_effective_input if had_prev_mic else self._last_device_by_mode.get(cur_mode)
+            cur_sink = prev_effective_output if had_prev_sink else (
                 self._last_output_by_mode.get(cur_mode) if self._last_output_by_mode.get(cur_mode) is not None else self._last_output_device
             )
 
@@ -726,15 +763,125 @@ if PYQT6_AVAILABLE:
                 else extract_speaker_input_devices(self._output_devices)
             )
 
-            self._sync_input_device_combo(prefer_device=cur_input)
+            cur_mic_ids = {str(d.get("id", "")) for d in self._mic_devices if d.get("id") is not None}
+            cur_spk_ids = {str(d.get("id", "")) for d in self._speaker_devices if d.get("id") is not None}
+            cur_out_ids = {str(d.get("id", "")) for d in self._output_devices if d.get("id") is not None}
+
+            new_mics = [d for d in self._mic_devices if self._known_mic_ids is not None and str(d.get("id", "")) not in self._known_mic_ids]
+            new_speakers = [d for d in self._speaker_devices if self._known_speaker_ids is not None and str(d.get("id", "")) not in self._known_speaker_ids]
+            new_outputs = [
+                d for d in self._output_devices
+                if self._known_output_ids is not None
+                and str(d.get("id", "")) not in self._known_output_ids
+                and not _is_virtual_translator_sink(str(d.get("name", "")))
+            ]
+
+            auto_switched_headset: Optional[str] = None
+            disconnected_device: Optional[str] = None
+
+            active_in_list = self._speaker_devices if cur_mode == "speaker" else self._mic_devices
+            matched_in = match_device_by_id_or_name(
+                active_in_list,
+                cur_input,
+                self._last_device_name_by_mode.get(cur_mode),
+            )
+            matched_out = match_device_by_id_or_name(
+                self._output_devices,
+                cur_sink,
+                self._last_output_name_by_mode.get(cur_mode),
+            )
+
+            # 1. Phát hiện tai nghe mới kết nối (hotplug) -> tự động chọn tai nghe
+            new_headset_mic = find_preferred_headset(new_mics)
+            new_headset_spk = find_preferred_headset(new_speakers)
+            new_headset_out = find_preferred_headset(new_outputs)
+
+            prefer_input_id: Optional[str] = None
+            prefer_output_id: Optional[str] = None
+
+            if auto_select_headset:
+                if cur_mode == "mic":
+                    if new_headset_mic is not None:
+                        prefer_input_id = new_headset_mic.get("id", new_headset_mic.get("name"))
+                        auto_switched_headset = str(new_headset_mic.get("raw_name") or new_headset_mic.get("name") or "")
+                    elif matched_in is None:
+                        fallback_hs = find_preferred_headset(self._mic_devices)
+                        if fallback_hs is not None:
+                            prefer_input_id = fallback_hs.get("id", fallback_hs.get("name"))
+                            if cur_input is None:
+                                auto_switched_headset = str(fallback_hs.get("raw_name") or fallback_hs.get("name") or "")
+                else:
+                    if new_headset_spk is not None:
+                        prefer_input_id = new_headset_spk.get("id", new_headset_spk.get("name"))
+                        auto_switched_headset = str(new_headset_spk.get("raw_name") or new_headset_spk.get("name") or "")
+                    elif matched_in is None:
+                        fallback_hs_spk = find_preferred_headset(self._speaker_devices)
+                        if fallback_hs_spk is not None:
+                            prefer_input_id = fallback_hs_spk.get("id", fallback_hs_spk.get("name"))
+                            if cur_input is None:
+                                auto_switched_headset = str(fallback_hs_spk.get("raw_name") or fallback_hs_spk.get("name") or "")
+
+                    if new_headset_out is not None:
+                        prefer_output_id = new_headset_out.get("id", new_headset_out.get("name"))
+                        auto_switched_headset = auto_switched_headset or str(new_headset_out.get("raw_name") or new_headset_out.get("name") or "")
+                    elif matched_out is None:
+                        physical_outs = [d for d in self._output_devices if not _is_virtual_translator_sink(str(d.get("name", "")))]
+                        fallback_hs_out = find_preferred_headset(physical_outs)
+                        if fallback_hs_out is not None:
+                            prefer_output_id = fallback_hs_out.get("id", fallback_hs_out.get("name"))
+
+                # Ghi nhớ trước tai nghe cho chế độ còn lại để khi người dùng chuyển Mic <-> Loa sẽ thấy ngay
+                if cur_mode == "mic":
+                    if new_headset_spk is not None:
+                        self._last_device_by_mode["speaker"] = new_headset_spk.get("id", new_headset_spk.get("name"))
+                        self._last_device_name_by_mode["speaker"] = str(new_headset_spk.get("raw_name") or new_headset_spk.get("name") or "")
+                    if new_headset_out is not None:
+                        self._last_output_by_mode["speaker"] = new_headset_out.get("id", new_headset_out.get("name"))
+                        self._last_output_name_by_mode["speaker"] = str(new_headset_out.get("raw_name") or new_headset_out.get("name") or "")
+                elif new_headset_mic is not None:
+                    self._last_device_by_mode["mic"] = new_headset_mic.get("id", new_headset_mic.get("name"))
+                    self._last_device_name_by_mode["mic"] = str(new_headset_mic.get("raw_name") or new_headset_mic.get("name") or "")
+
+            if prefer_input_id is None:
+                if matched_in is not None:
+                    prefer_input_id = matched_in.get("id", matched_in.get("name"))
+                elif cur_input is not None and (had_prev_mic or self._known_mic_ids is not None):
+                    disconnected_device = self._last_device_name_by_mode.get(cur_mode) or str(cur_input)
+
+            if prefer_output_id is None:
+                if matched_out is not None:
+                    prefer_output_id = matched_out.get("id", matched_out.get("name"))
+                elif cur_sink is not None and (had_prev_sink or self._known_output_ids is not None):
+                    disconnected_device = disconnected_device or (self._last_output_name_by_mode.get(cur_mode) or str(cur_sink))
+
+            self._sync_input_device_combo(prefer_device=prefer_input_id)
 
             self.cb_sink.blockSignals(True)
             self.cb_sink.clear()
             for dev in self._output_devices:
                 self.cb_sink.addItem(dev["name"], userData=dev.get("id", dev["name"]))
             self.cb_sink.blockSignals(False)
-            self._sync_output_device_combo(mode=cur_mode, prefer_output=cur_sink)
-            self._emit_settings_changed()
+            self._sync_output_device_combo(mode=cur_mode, prefer_output=prefer_output_id)
+
+            self._known_mic_ids = cur_mic_ids
+            self._known_speaker_ids = cur_spk_ids
+            self._known_output_ids = cur_out_ids
+
+            new_effective_input = self.cb_mic.currentData() if self.cb_mic.count() > 0 else None
+            new_effective_output = self.cb_sink.currentData() if self.cb_sink.count() > 0 else None
+            selection_changed = (
+                (not had_prev_mic and self.cb_mic.count() > 0)
+                or (not had_prev_sink and self.cb_sink.count() > 0)
+                or (new_effective_input != prev_effective_input)
+                or (new_effective_output != prev_effective_output)
+            )
+            self.last_reload_info = {
+                "changed": bool(selection_changed),
+                "auto_switched_headset": auto_switched_headset,
+                "disconnected_device": disconnected_device,
+            }
+            if selection_changed:
+                self._emit_settings_changed()
 
         def swap_languages(self):
             """Đảo chiều ngôn ngữ nguồn và đích."""
@@ -781,21 +928,14 @@ if PYQT6_AVAILABLE:
         def _on_src_changed(self):
             self.sync_asr_models()
             self.sync_mt_models()
-            src_code = self._get_lang_code(self.cb_src)
-            tgt_code = self._get_lang_code(self.cb_tgt)
             self._check_and_adjust_mt_engine(auto_switch=True)
-            self.language_swapped.emit(src_code, tgt_code)
             self._emit_settings_changed()
 
         def _on_tgt_changed(self):
-            self.sync_asr_models()
             self.sync_mt_models()
             self.sync_tts_models()
             self.sync_voices()
-            src_code = self._get_lang_code(self.cb_src)
-            tgt_code = self._get_lang_code(self.cb_tgt)
             self._check_and_adjust_mt_engine(auto_switch=True)
-            self.language_swapped.emit(src_code, tgt_code)
             self._emit_settings_changed()
 
         def _on_asr_model_changed(self):

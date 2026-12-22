@@ -31,4 +31,5 @@ class PipelineSignals(QObject):
     error_signal = Signal(str)                  # (error_message)
     summary_signal = Signal(str, dict)          # (summary_text, metadata)
     summary_status_signal = Signal(str, str)    # (status_text, state_type)
+    devices_changed_signal = Signal(list, list)  # (input_devices, output_devices)
 

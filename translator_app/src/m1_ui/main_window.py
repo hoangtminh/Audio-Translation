@@ -1,5 +1,6 @@
 import sys
 import os
+import threading
 from datetime import datetime
 from typing import Optional
 
@@ -156,6 +157,7 @@ if PYQT6_AVAILABLE:
             self.signals.error_signal.connect(self._on_coord_error)
             self.signals.summary_signal.connect(self._on_coord_summary)
             self.signals.summary_status_signal.connect(self._on_coord_summary_status)
+            self.signals.devices_changed_signal.connect(self._on_hotplug_devices_changed)
 
             self.summary_timer = QTimer(self)
             interval_sec = max(30, min(45, int(getattr(self.coordinator.config, "summary_interval_sec", 35))))
@@ -165,6 +167,12 @@ if PYQT6_AVAILABLE:
             self._record_timer = QTimer(self)
             self._record_timer.setInterval(500)
             self._record_timer.timeout.connect(self._on_record_timer_tick)
+
+            self._last_devices_sig = None
+            self._hotplug_checking = False
+            self._device_hotplug_timer = QTimer(self)
+            self._device_hotplug_timer.setInterval(2500)
+            self._device_hotplug_timer.timeout.connect(self._poll_hotplug_devices)
 
             self._init_components()
             install_fluent_tooltips(self, show_delay=250)
@@ -179,6 +187,8 @@ if PYQT6_AVAILABLE:
             # Nạp thiết bị từ cache ngay lập tức (nếu có) và đồng bộ thật qua 1 lần quét wpctl
             self._refresh_devices(use_cache_first=True)
             self._sync_voices()
+            if not getattr(self.coordinator.config, "mock_mode", False):
+                self._device_hotplug_timer.start()
 
             # Khi vừa mở app (chưa bật thu âm để dịch), bật passthrough M2->M8 ở chế độ Mic (tắt ở chế độ Loa)
             if not getattr(self.coordinator.config, "mock_mode", False):
@@ -384,15 +394,15 @@ if PYQT6_AVAILABLE:
                 pass
 
         def _bind_coordinator(self):
-            """Gắn các callback từ Coordinator vào Qt Signals."""
-            self.coordinator.on_transcript = lambda src, tgt, m: self.signals.transcript_signal.emit(src, tgt, m)
-            self.coordinator.on_partial_transcript = lambda stage, txt: self.signals.partial_transcript_signal.emit(stage, txt)
-            self.coordinator.on_live_asr = lambda txt: self.signals.live_asr_signal.emit(txt)
-            self.coordinator.on_sentence_committed = lambda cid, txt, m: self.signals.sentence_committed_signal.emit(cid, txt, m)
-            self.coordinator.on_status = lambda txt, cls: self.signals.status_signal.emit(txt, cls)
-            self.coordinator.on_error = lambda msg: self.signals.error_signal.emit(msg)
-            self.coordinator.on_summary = lambda txt, meta: self.signals.summary_signal.emit(txt, meta)
-            self.coordinator.on_summary_status = lambda txt, st: self.signals.summary_status_signal.emit(txt, st)
+            """Gắn các callback từ Coordinator vào Qt Signals (bảo vệ lúc đóng cửa sổ)."""
+            self.coordinator.on_transcript = lambda src, tgt, m: None if self._closing_app else self.signals.transcript_signal.emit(src, tgt, m)
+            self.coordinator.on_partial_transcript = lambda stage, txt: None if self._closing_app else self.signals.partial_transcript_signal.emit(stage, txt)
+            self.coordinator.on_live_asr = lambda txt: None if self._closing_app else self.signals.live_asr_signal.emit(txt)
+            self.coordinator.on_sentence_committed = lambda cid, txt, m: None if self._closing_app else self.signals.sentence_committed_signal.emit(cid, txt, m)
+            self.coordinator.on_status = lambda txt, cls: None if self._closing_app else self.signals.status_signal.emit(txt, cls)
+            self.coordinator.on_error = lambda msg: None if self._closing_app else self.signals.error_signal.emit(msg)
+            self.coordinator.on_summary = lambda txt, meta: None if self._closing_app else self.signals.summary_signal.emit(txt, meta)
+            self.coordinator.on_summary_status = lambda txt, st: None if self._closing_app else self.signals.summary_status_signal.emit(txt, st)
 
         def _sync_recorder_state(self, state: str):
             self.settings_panel.set_recorder_state(state)
@@ -541,11 +551,16 @@ if PYQT6_AVAILABLE:
             except Exception:
                 pass
 
+            self.transcript_panel.update_live_draft("")
+            if getattr(self.coordinator, "is_draining_stop", False):
+                self._sync_status("Đang hoàn tất câu cuối trước khi dừng...", "processing")
+                self._notify("Đang dịch và phát nốt câu cuối trước khi dừng.")
+                return
+
             # Dừng dịch -> giữ nguyên văn bản đã nhận diện và truyền trực tiếp âm thanh gốc M2 -> M8 (chế độ Mic)
             is_speaker = getattr(self.coordinator.config, "input_mode", "mic") == "speaker"
             self.footer_bar.clear()
             self._clear_alert()
-            self.transcript_panel.update_live_draft("")
             self.mini_window.set_pending_translation("clear", "")
             if self.is_muted:
                 self._sync_status("Đã tắt Mic (Muted)", "muted")
@@ -636,8 +651,11 @@ if PYQT6_AVAILABLE:
                         "success",
                     )
                 except Exception as e:
-                    AudioRecorder._safe_unlink(temp_wav)
-                    QMessageBox.warning(dlg_parent, "Lỗi lưu file ghi âm", f"Không thể lưu file:\n{str(e)}")
+                    QMessageBox.warning(
+                        dlg_parent,
+                        "Lỗi lưu file ghi âm",
+                        f"Không thể lưu file:\n{str(e)}\n\nBản ghi tạm vẫn được giữ lại tại:\n{temp_wav}",
+                    )
             else:
                 AudioRecorder._safe_unlink(temp_wav)
                 self._notify("Đã hủy lưu đoạn ghi âm.", "warning")
@@ -713,6 +731,52 @@ if PYQT6_AVAILABLE:
                 self.transcript_panel.set_target_badge(cfg["tgt_lang"])
                 self.mini_window.set_target_badge(cfg["tgt_lang"])
 
+        @staticmethod
+        def _device_snapshot_sig(input_devices, output_devices):
+            in_sig = tuple((str(d.get("id", "")), str(d.get("raw_name") or d.get("name") or ""), bool(d.get("is_default", False))) for d in (input_devices or []))
+            out_sig = tuple((str(d.get("id", "")), str(d.get("raw_name") or d.get("name") or ""), bool(d.get("is_default", False))) for d in (output_devices or []))
+            return (in_sig, out_sig)
+
+        def _poll_hotplug_devices(self):
+            if self._closing_app or self._hotplug_checking or getattr(self.coordinator.config, "mock_mode", False):
+                return
+            self._hotplug_checking = True
+
+            def _scan():
+                try:
+                    inputs, outputs = query_pipewire_all_devices(retries=1, delay=0.05, force_refresh=True)
+                    if not self._closing_app and (inputs or outputs):
+                        sig = self._device_snapshot_sig(inputs, outputs)
+                        if sig != self._last_devices_sig:
+                            self.signals.devices_changed_signal.emit(inputs, outputs)
+                except Exception:
+                    pass
+                finally:
+                    self._hotplug_checking = False
+
+            threading.Thread(target=_scan, daemon=True, name="device_hotplug").start()
+
+        def _on_hotplug_devices_changed(self, input_devices: list, output_devices: list):
+            if self._closing_app:
+                return
+            self._last_devices_sig = self._device_snapshot_sig(input_devices, output_devices)
+            speaker_devices = extract_speaker_input_devices(output_devices)
+            set_cache_section(
+                "devices_snapshot",
+                {"inputs": input_devices, "outputs": output_devices, "speakers": speaker_devices},
+            )
+            self.settings_panel.reload_devices(
+                input_devices, output_devices, speaker_devices=speaker_devices, auto_select_headset=True
+            )
+            info = getattr(self.settings_panel, "last_reload_info", {}) or {}
+            if info.get("auto_switched_headset"):
+                self._notify(f"Đã phát hiện & tự động chuyển sang tai nghe: {info['auto_switched_headset']}", "success")
+            elif info.get("disconnected_device"):
+                self._notify(
+                    f"Thiết bị '{info['disconnected_device']}' đã ngắt kết nối; đã chuyển sang thiết bị thay thế.",
+                    "warning",
+                )
+
         def _refresh_devices(self, use_cache_first: bool = False):
             """Làm mới danh sách thiết bị âm thanh thật từ hệ thống PipeWire / ALSA (1 lệnh wpctl + cache)."""
             if use_cache_first:
@@ -720,7 +784,7 @@ if PYQT6_AVAILABLE:
                 if isinstance(cached, dict) and cached.get("inputs") and cached.get("outputs"):
                     cached_speakers = cached.get("speakers") or extract_speaker_input_devices(cached["outputs"])
                     self.settings_panel.reload_devices(
-                        cached["inputs"], cached["outputs"], speaker_devices=cached_speakers
+                        cached["inputs"], cached["outputs"], speaker_devices=cached_speakers, auto_select_headset=False
                     )
                 input_devices, output_devices = query_pipewire_all_devices(retries=1, delay=0.05)
             else:
@@ -730,6 +794,7 @@ if PYQT6_AVAILABLE:
 
             speaker_devices = extract_speaker_input_devices(output_devices)
             if input_devices or output_devices:
+                self._last_devices_sig = self._device_snapshot_sig(input_devices, output_devices)
                 set_cache_section(
                     "devices_snapshot",
                     {
@@ -739,8 +804,12 @@ if PYQT6_AVAILABLE:
                     },
                 )
             self.settings_panel.reload_devices(
-                input_devices, output_devices, speaker_devices=speaker_devices
+                input_devices, output_devices, speaker_devices=speaker_devices, auto_select_headset=True
             )
+            info = getattr(self.settings_panel, "last_reload_info", {}) or {}
+            if info.get("auto_switched_headset"):
+                self._notify(f"Đã tự động chọn tai nghe: {info['auto_switched_headset']}", "success")
+                return
             count_in = len(input_devices)
             count_spk = len(speaker_devices)
             count_out = len(output_devices)
@@ -1083,7 +1152,9 @@ if PYQT6_AVAILABLE:
             self.activateWindow()
 
         def _on_mini_quit_requested(self):
-            """Xử lý khi bấm nút thoát trên cửa sổ mini (tôn trọng cấu hình confirm_before_exit)."""
+            """Xử lý khi bấm nút thoát trên cửa sổ mini (tôn trọng ghi âm đang chạy & confirm_before_exit)."""
+            if self._block_close_if_recording("thoát ứng dụng"):
+                return
             if not getattr(self.coordinator.config, "confirm_before_exit", True):
                 self.exit_app()
                 return
@@ -1142,6 +1213,27 @@ if PYQT6_AVAILABLE:
             self.showNormal()
             self.activateWindow()
 
+        def _has_unsaved_recording(self) -> bool:
+            return (
+                self.audio_record_state in ("recording", "paused")
+                or (hasattr(self, "coordinator") and self.coordinator is not None and self.coordinator.is_audio_recording())
+            )
+
+        def _block_close_if_recording(self, action_label: str = "đóng ứng dụng") -> bool:
+            """Không cho phép đóng ứng dụng khi đang có bản ghi âm WAV chưa lưu."""
+            if self._force_exit or not self._has_unsaved_recording():
+                return False
+            parent_win = self.mini_window if (self._is_mini_mode and self.mini_window.isVisible()) else self
+            self._sync_alert("Đang có bản ghi âm chưa lưu — hãy Dừng & Lưu (■) trước khi thoát.", "warning")
+            QMessageBox.warning(
+                parent_win,
+                "Đang ghi âm - Không thể đóng",
+                f"Ứng dụng đang có bản ghi âm đầu vào chưa lưu.\n"
+                f"Không thể {action_label} lúc này để tránh làm mất bản ghi.\n\n"
+                f"Vui lòng bấm nút Dừng ghi âm (■) để lưu hoặc hủy bản ghi trước khi đóng.",
+            )
+            return True
+
         def _cleanup_resources(self):
             """Dừng pipeline, đóng cửa sổ mini và ẩn tray icon an toàn (idempotent)."""
             if self._cleaned_up:
@@ -1149,28 +1241,54 @@ if PYQT6_AVAILABLE:
             self._cleaned_up = True
             self._closing_app = True
             self._is_mini_mode = False
-            if hasattr(self, "_record_timer") and self._record_timer:
-                self._record_timer.stop()
+            for tmr_attr in ("_record_timer", "summary_timer", "_device_hotplug_timer"):
+                tmr = getattr(self, tmr_attr, None)
+                if tmr is not None:
+                    tmr.stop()
             if hasattr(self, "coordinator") and self.coordinator:
+                for cb_attr in (
+                    "on_volume",
+                    "on_vad",
+                    "on_transcript",
+                    "on_partial_transcript",
+                    "on_live_asr",
+                    "on_sentence_committed",
+                    "on_status",
+                    "on_error",
+                    "on_summary",
+                    "on_summary_status",
+                ):
+                    setattr(self.coordinator, cb_attr, None)
                 self.coordinator.discard_audio_recording()
             if hasattr(self, "mini_window") and self.mini_window:
                 self.mini_window.hide()
                 self.mini_window.close()
-            if self.is_streaming:
-                self.coordinator.stop_pipeline(resume_passthrough=False)
+            app = QApplication.instance()
+            if app is not None:
+                try:
+                    app.removeEventFilter(self)
+                except Exception:
+                    pass
+            if self.is_streaming or getattr(self.coordinator, "is_draining", False):
+                self.coordinator.stop_pipeline(resume_passthrough=False, drain_pending=False)
             self.coordinator.close()
             if hasattr(self, "tray_icon") and self.tray_icon:
                 self.tray_icon.hide()
 
         def exit_app(self):
-            """Thoát hoàn toàn ứng dụng và dừng mọi pipeline."""
+            """Thoát hoàn toàn ứng dụng và dừng mọi pipeline (chặn thoát nếu đang ghi âm)."""
+            if self._block_close_if_recording("thoát ứng dụng"):
+                return
             self._force_exit = True
             self._cleanup_resources()
             self.close()
             QApplication.quit()
 
         def closeEvent(self, event):
-            """Khi bấm nút đóng [X] trên cửa sổ chính: dừng pipeline và giải phóng tài nguyên."""
+            """Khi bấm nút đóng [X] trên cửa sổ chính: chặn đóng nếu còn bản ghi âm chưa lưu."""
+            if self._block_close_if_recording("đóng cửa sổ"):
+                event.ignore()
+                return
             self._cleanup_resources()
             event.accept()
 

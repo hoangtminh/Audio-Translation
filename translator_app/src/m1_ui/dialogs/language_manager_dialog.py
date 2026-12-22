@@ -1183,6 +1183,25 @@ if PYQT6_AVAILABLE:
                 self.lbl_progress.setText("Đang hủy tác vụ...")
                 self._worker.cancel()
 
+        def reject(self):
+            if self._worker is not None and self._worker.isRunning():
+                self.lbl_progress.setStyleSheet("color: #f59e0b; font-weight: bold;")
+                self.lbl_progress.setText(
+                    "⚠ Đang tải/cài đặt mô hình. Không thể đóng lúc này — vui lòng chờ hoặc bấm Hủy tác vụ."
+                )
+                return
+            super().reject()
+
+        def closeEvent(self, event):
+            if self._worker is not None and self._worker.isRunning():
+                self.lbl_progress.setStyleSheet("color: #f59e0b; font-weight: bold;")
+                self.lbl_progress.setText(
+                    "⚠ Đang tải/cài đặt mô hình. Không thể đóng lúc này — vui lòng chờ hoặc bấm Hủy tác vụ."
+                )
+                event.ignore()
+                return
+            super().closeEvent(event)
+
         def _on_install_default_vi_en(self):
             tasks = [
                 {"action": "install_pack", "pack_id": "vad_silero", "install_libs": True},

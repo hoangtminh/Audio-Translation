@@ -27,6 +27,9 @@ class PlaybackScheduler:
         self.next_expected_segment_id = 1
         self.pending_segments: Dict[int, np.ndarray] = {}
         self.lock = threading.Lock()
+        self._dispatch_lock = threading.Lock()
+        self._in_dispatch = 0
+        self._overflow_advanced = False
         self.is_active = False
 
     def start_session(self, session_id: str):
@@ -35,6 +38,7 @@ class PlaybackScheduler:
             self.current_session_id = session_id
             self.next_expected_segment_id = 1
             self.pending_segments.clear()
+            self._overflow_advanced = False
             self.is_active = True
 
     def stop_session(self):
@@ -43,11 +47,31 @@ class PlaybackScheduler:
             self.is_active = False
             self.pending_segments.clear()
             self.current_session_id = ""
+            self._overflow_advanced = False
 
     def has_pending(self) -> bool:
         """Kiểm tra còn phân đoạn đang chờ ghép thứ tự để phát hay không."""
         with self.lock:
-            return bool(self.pending_segments)
+            return bool(self.pending_segments) or self._in_dispatch > 0
+
+    def _emit_ready_and_overflow(self, ready_items, overflow_msg: Optional[str]) -> None:
+        try:
+            for seg_id, seg_to_play, duration in ready_items:
+                if len(seg_to_play) > 0 and self.on_playback_ready:
+                    try:
+                        self.on_playback_ready(seg_id, seg_to_play, duration)
+                    except Exception:
+                        pass
+        finally:
+            if ready_items:
+                with self.lock:
+                    self._in_dispatch = max(0, self._in_dispatch - len(ready_items))
+
+        if overflow_msg and self.on_buffer_overflow:
+            try:
+                self.on_buffer_overflow(overflow_msg)
+            except Exception:
+                pass
 
     def submit_segment(
         self,
@@ -61,64 +85,76 @@ class PlaybackScheduler:
         Đưa segment đã hoàn thành TTS vào bộ đệm sắp xếp thứ tự.
         Nếu thuộc phiên cũ hoặc đến muộn hơn phân đoạn đang phát, lập tức hủy bỏ.
         """
+        ready_items = []
         overflow_msg = None
-        with self.lock:
-            if not self.is_active or session_id != self.current_session_id:
-                return
-
-            if segment_id < self.next_expected_segment_id:
-                # Van tự phục hồi: Nếu segment_id == 1 và next_expected > 1 (phiên mới hoặc VAD counter reset)
-                if segment_id == 1:
-                    self.next_expected_segment_id = 1
-                    self.pending_segments.clear()
-                else:
+        with self._dispatch_lock:
+            with self.lock:
+                if not self.is_active or session_id != self.current_session_id:
                     return
 
-            # 1. Resample sang target_sample_rate và chuẩn hóa kênh
-            processed_audio = self._process_audio(audio_pcm, sample_rate, volume_pct)
-            self.pending_segments[segment_id] = processed_audio
+                if segment_id < self.next_expected_segment_id:
+                    # Van tự phục hồi: chỉ reset khi session mới/VAD reset và CHƯA từng overflow
+                    if segment_id == 1 and not self._overflow_advanced:
+                        self.next_expected_segment_id = 1
+                        self.pending_segments.clear()
+                    else:
+                        return
 
-            # 2. Xếp hàng phát tuần tự theo đúng segment_id
-            self._flush_ready_segments()
+                # 1. Resample sang target_sample_rate và chuẩn hóa kênh
+                processed_audio = self._process_audio(audio_pcm, sample_rate, volume_pct)
+                self.pending_segments[segment_id] = processed_audio
 
-            # 3. Van an toàn chống kẹt hàng đợi (Queue Overflow & Head-of-Line Blocking Protection)
-            if self.pending_segments and (max(self.pending_segments.keys()) - self.next_expected_segment_id >= 5):
-                overflow_msg = "Bộ đệm sắp xếp phát TTS bị đầy (bỏ qua phân đoạn trễ)"
-                self.next_expected_segment_id = min(self.pending_segments.keys())
-                self._flush_ready_segments()
+                # 2. Xếp hàng phát tuần tự theo đúng segment_id
+                ready_items.extend(self._flush_ready_segments())
 
-        if overflow_msg and self.on_buffer_overflow:
-            try:
-                self.on_buffer_overflow(overflow_msg)
-            except Exception:
-                pass
+                # 3. Van an toàn chống kẹt hàng đợi (Queue Overflow & Head-of-Line Blocking Protection)
+                if self.pending_segments and (max(self.pending_segments.keys()) - self.next_expected_segment_id >= 5):
+                    overflow_msg = "Bộ đệm sắp xếp phát TTS bị đầy (bỏ qua phân đoạn trễ)"
+                    self._overflow_advanced = True
+                    self.next_expected_segment_id = min(self.pending_segments.keys())
+                    ready_items.extend(self._flush_ready_segments())
+
+                if ready_items:
+                    self._in_dispatch += len(ready_items)
+
+            self._emit_ready_and_overflow(ready_items, overflow_msg)
 
     def skip_segment(self, session_id: str, segment_id: int):
         """
         Thông báo bỏ qua một segment (khi ASR rỗng, không có giọng nói hoặc lỗi),
         giúp giải phóng hàng đợi và ngăn ngừa hiện tượng nghẽn đầu hàng (Head-of-Line Blocking).
         """
-        with self.lock:
-            if not self.is_active or session_id != self.current_session_id:
-                return
+        ready_items = []
+        with self._dispatch_lock:
+            with self.lock:
+                if not self.is_active or session_id != self.current_session_id:
+                    return
 
-            if segment_id == self.next_expected_segment_id:
-                self.next_expected_segment_id += 1
-                self._flush_ready_segments()
-            elif segment_id > self.next_expected_segment_id:
-                # Đánh dấu bỏ qua trong pending_segments bằng mảng rỗng
-                self.pending_segments[segment_id] = np.zeros(0, dtype=np.float32)
+                if segment_id == self.next_expected_segment_id:
+                    self.next_expected_segment_id += 1
+                    ready_items.extend(self._flush_ready_segments())
+                elif segment_id > self.next_expected_segment_id:
+                    # Đánh dấu bỏ qua trong pending_segments bằng mảng rỗng
+                    self.pending_segments[segment_id] = np.zeros(0, dtype=np.float32)
+
+                if ready_items:
+                    self._in_dispatch += len(ready_items)
+
+            if ready_items:
+                self._emit_ready_and_overflow(ready_items, None)
 
     def _flush_ready_segments(self):
-        """Phát tuần tự các phân đoạn liên tục đã sẵn sàng."""
+        """Thu thập tuần tự các phân đoạn liên tục đã sẵn sàng để phát ngoài lock."""
+        ready = []
         while self.next_expected_segment_id in self.pending_segments:
             seg_to_play = self.pending_segments.pop(self.next_expected_segment_id)
             seg_id = self.next_expected_segment_id
             self.next_expected_segment_id += 1
 
-            if len(seg_to_play) > 0 and self.on_playback_ready and self.is_active:
+            if len(seg_to_play) > 0 and self.is_active:
                 duration = len(seg_to_play) / float(self.target_sample_rate)
-                self.on_playback_ready(seg_id, seg_to_play, duration)
+                ready.append((seg_id, seg_to_play, duration))
+        return ready
 
     def _process_audio(self, pcm: np.ndarray, in_sr: int, volume_pct: int) -> np.ndarray:
         if len(pcm) == 0:
