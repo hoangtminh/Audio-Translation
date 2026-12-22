@@ -12,7 +12,7 @@
 5. [Ngăn xếp công nghệ (Technology Stack)](#5-ngăn-xếp-công-nghệ-technology-stack)
 6. [Chỉ số đo đạc & Tiêu chí nghiệm thu](#6-chỉ-số-đo-đạc--tiêu-chí-nghiệm-thu)
 7. [Bảng phân việc thành viên nhóm (Task Allocation)](#7-bảng-phân-việc-thành-viên-nhóm-task-allocation)
-8. [Hướng dẫn cài đặt & Khởi chạy ứng dụng](#8-hướng-dẫn-cài-đặt--khởi-chạy-ứng-dụng)
+8. [Hướng dẫn cài đặt, tải Model AI & Khởi chạy ứng dụng](#8-hướng-dẫn-cài-đặt-tải-model-ai--khởi-chạy-ứng-dụng)
 9. [Kịch bản Demo thực tế](#9-kịch-bản-demo-thực-tế)
 
 ---
@@ -223,49 +223,97 @@ Căn cứ theo bảng phân công việc tại Slide 9 trong tài liệu của T
 
 ---
 
-## 8. HƯỚNG DẪN CÀI ĐẶT & KHỞI CHẠY ỨNG DỤNG
+## 8. HƯỚNG DẪN CÀI ĐẶT, TẢI MODEL AI & KHỞI CHẠY ỨNG DỤNG
 
 ### 8.1. Yêu cầu hệ thống
-* Hệ điều hành: Linux (Ubuntu 22.04 / 24.04, Arch Linux, Fedora).
-* Đã cài đặt: `python3`, `python3-venv`, `pipewire`.
+* Hệ điều hành: **Linux** (Ubuntu 22.04 / 24.04 hoặc tương đương, dùng **PipeWire** + `wireplumber`).
+* Đã cài đặt sẵn: `python3` (`>= 3.10`), `python3-venv`, `pipewire`, `pipewire-bin` (`pw-record`, `pw-play`, `pw-loopback`, `pw-dump`, `pw-metadata`), `wpctl`, `alsa-utils`.
 
-### 8.2. Bước 1: Khởi tạo Microphone ảo trên Linux (PipeWire)
-Mở một cửa sổ Terminal và chạy lệnh sau để tạo thiết bị âm thanh ảo:
+### 8.2. Bước 1: Cài đặt môi trường Python & Thư viện
+Mở Terminal tại thư mục gốc dự án:
+
+```bash
+# Tạo & kích hoạt môi trường ảo
+python3 -m venv .venv
+source .venv/bin/activate
+
+# Cách 1 (Khuyên dùng - cài tối giản, các gói AI phụ sẽ tự cài theo ngôn ngữ chọn):
+pip install -r translator_app/requirements-core.txt
+
+# Cách 2 (Cài toàn bộ thư viện cho tất cả engine offline):
+pip install -r translator_app/requirements.txt
+```
+
+### 8.3. Bước 2: Tải các Model AI cần thiết (Bắt buộc sau khi clone từ GitHub)
+Toàn bộ trọng số model AI được loại trừ khỏi Git qua [`.gitignore`](.gitignore) để giữ repository gọn nhẹ. Bạn cần tải model trước khi chạy offline (chỉ tải một lần):
+
+#### Cách 1: Tải tự động bằng CLI (Khuyên dùng)
+Sử dụng công cụ [`translator_app/scripts/download_models.py`](translator_app/scripts/download_models.py):
+
+```bash
+# 1. Xem danh sách ngôn ngữ & trạng thái model hiện có
+python translator_app/scripts/download_models.py --list
+
+# 2. Tải bộ mặc định tối thiểu (Silero VAD + Tiếng Việt + Tiếng Anh + Dấu câu 88 ngôn ngữ)
+python translator_app/scripts/download_models.py --langs vi,en --with-libs
+
+# 3. (Tùy chọn) Tải thêm các ngôn ngữ khác (vd: Nhật, Trung, Hàn, Pháp, Đức...)
+python translator_app/scripts/download_models.py --langs ja,zh,ko,fr,de --with-libs
+
+# 4. (Tùy chọn) Tải cặp dịch Argos bất kỳ (tự động bắc cầu qua 'en' nếu cần)
+python translator_app/scripts/download_models.py --pair vi:ja --with-libs
+
+# 5. (Tùy chọn) Tải riêng các gói dùng chung / đa ngữ nâng cao
+python translator_app/scripts/download_models.py --packs asr_sensevoice,asr_whisper_base,mt_nllb_200,tts_kokoro_base --with-libs
+```
+
+> Ngoài ra, sau khi mở app (`python translator_app/main.py`), bạn có thể mở mục **Gói ngôn ngữ & Mô hình AI** trên thanh sidebar bên trái để tải hoặc gỡ từng gói trực quan.
+
+#### Cách 2: Danh sách chi tiết các Model cần tải (khi tải thủ công)
+Đặt đúng cấu trúc vào thư mục `translator_app/assets/models/` (khi chạy từ mã nguồn) hoặc `~/.local/share/AIAudioTranslator/models/` (khi dùng bản đóng gói):
+
+| Nhóm | Pack ID | Tên Model | Ngôn ngữ hỗ trợ | Dung lượng | Đường dẫn lưu trữ | Nguồn tải chính thức |
+| :--- | :--- | :--- | :--- | :---: | :--- | :--- |
+| **M3 VAD** *(Bắt buộc)* | `vad_silero` | Silero VAD ONNX (`silero_vad.onnx`) | Tất cả | ~2.3 MB | `vad/silero_vad.onnx` | [`snakers4/silero-vad`](https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx) |
+| **M4 ASR** *(Mặc định)* | `asr_zipformer_vi` | Sherpa Zipformer Tiếng Việt (30M int8) | `vi` | ~33 MB | `asr/sherpa_zipformer_vi/` | [`k2-fsa/sherpa-onnx` release](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-zipformer-vi-30M-int8-2026-02-09.tar.bz2) |
+| **M4 ASR** *(Mặc định)* | `asr_zipformer_en` | Sherpa Zipformer Tiếng Anh (Small int8) | `en` | ~118 MB | `asr/sherpa_zipformer_en/` | [`k2-fsa/sherpa-onnx` release](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-zipformer-small-en-2023-06-26.tar.bz2) |
+| **M4.5 Dấu câu** *(Khuyên dùng)* | `punct_multi_truecase_small` | Multilingual Punctuation & Truecasing Small (140M INT8) | 88 ngôn ngữ (`vi, en, ja, zh, ko, fr, de, es, ru...`) | ~289 MB | `punctuation/multilingual_truecase_small/` | Hugging Face: `Horizon-Labs/multilingual-punctuation-truecase-small` |
+| **M5 MT** *(Mặc định)* | `mt_argos_vi` | Argos Translate (`en ↔ vi`) | `vi ↔ en` | ~150 MB | `translation/argos/` | Cài qua `download_models.py --langs vi,en --with-libs` hoặc Argos Index |
+| **M6 TTS** *(Mặc định)* | `tts_piper_vi_vais` | Piper Tiếng Việt (`vi_VN-vais1000-medium`) | `vi` | ~60.3 MB | `tts/vi_VN-vais1000-medium.onnx` (+ `.onnx.json`) | Hugging Face: [`rhasspy/piper-voices` (`vi_VN/vais1000/medium`)](https://huggingface.co/rhasspy/piper-voices/tree/main/vi/vi_VN/vais1000/medium) |
+| **M6 TTS** *(Mặc định)* | `tts_piper_en_lessac` | Piper Tiếng Anh (`en_US-lessac-medium`) | `en` | ~38.2 MB | `tts/en_US-lessac-medium.onnx` (+ `.onnx.json`) | Hugging Face: [`rhasspy/piper-voices` (`en_US/lessac/medium`)](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium) |
+| **M4 ASR** *(Mở rộng)* | `asr_sensevoice` | Sherpa SenseVoice Small INT8 | `zh, ja, ko, yue, en` | ~230 MB | `asr/sherpa_sensevoice/` | [`k2-fsa/sherpa-onnx` release](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2) |
+| **M4 ASR** *(Mở rộng)* | `asr_whisper_base` / `asr_whisper_tiny` | Faster-Whisper Base / Tiny INT8 | ~100 ngôn ngữ (`fr, de, es, ru...`) | ~142 MB / ~75 MB | `asr/whisper-base-int8/` (hoặc `whisper-tiny-int8/`) | Tự tải qua `faster-whisper` / `--packs asr_whisper_base` |
+| **M4.5 Dấu câu** *(Tùy chọn)* | `punct_multi_truecase_base` | Multilingual Punctuation & Truecasing Base (307M INT8) | 88 ngôn ngữ | ~644 MB | `punctuation/multilingual_truecase_base/` | Hugging Face: `Horizon-Labs/multilingual-punctuation-truecase-base` |
+| **M5 MT** *(Mở rộng)* | `mt_argos_<lang>` | Argos Translate (`en ↔ <lang>`, 49 ngôn ngữ) | `ja, zh, ko, fr, de, es, ru...` | ~150 MB / ngôn ngữ | `translation/argos/` | Cài qua `download_models.py --langs <lang> --with-libs` |
+| **M5 MT** *(Mở rộng)* | `mt_nllb_200` | NLLB-200 Distilled 600M INT8 | 200+ ngôn ngữ (dịch thẳng không bắc cầu) | ~601 MB | `mt/nllb-200-distilled-600M-int8/` | Hugging Face: `mijuanlo/nllb-200-distilled-600M-ct2-int8` |
+| **M6 TTS** *(Mở rộng)* | `tts_kokoro_base` | Kokoro-82M v1.0 (`kokoro-v1.0.onnx` + `voices-v1.0.bin`) | `en, ja, zh, fr, es, it, pt, hi` | ~338 MB | `tts/kokoro-v1.0.onnx` & `tts/voices-v1.0.bin` | [`thewh1teagle/kokoro-onnx` (`model-files-v1.0`)](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) |
+| **M6 TTS** *(Phụ)* | `tts_piper_vi_25h` | Piper Tiếng Việt (`vi_VN-25hours_single-low`) | `vi` | ~60.1 MB | `tts/vi_VN-25hours_single-low.onnx` (+ `.onnx.json`) | Hugging Face: [`rhasspy/piper-voices` (`vi_VN/25hours_single/low`)](https://huggingface.co/rhasspy/piper-voices/tree/main/vi/vi_VN/25hours_single/low) |
+
+> **Lưu ý:**
+> - Các model/API Cloud (**Edge-TTS**, **Google Cloud TTS**, **ElevenLabs**, **DeepL**, **Google Translate GTX**, **Gemini Summary**) không cần tải tệp model offline (chỉ cần kết nối Internet hoặc API key trong **Cấu hình API Đám Mây**).
+> - Khi dùng bản tối thiểu mặc định cho cặp **Việt ↔ Anh** (gồm `vad_silero`, `asr_zipformer_vi`, `asr_zipformer_en`, `punct_multi_truecase_small`, `mt_argos_vi`, `tts_piper_vi_vais`, `tts_piper_en_lessac`), tổng dung lượng cần tải khoảng **~690 MB**.
+
+### 8.4. Bước 3: Khởi chạy ứng dụng Desktop
+Ứng dụng tự động cấu hình thiết bị Microphone ảo (`Virtual_Translator_Sink` / `Virtual_Translator_Source`) và bộ khử vọng PipeWire WebRTC AEC khi khởi chạy. Nếu muốn tạo thủ công trên PipeWire:
 
 ```bash
 pw-loopback \
   --capture-props="node.name=Virtual_Translator_Sink media.class=Audio/Sink node.description='PipeWire Virtual Mic Sink'" \
   --playback-props="node.name=Virtual_Translator_Source media.class=Audio/Source/Virtual node.description='PipeWire Virtual Microphone'"
 ```
-> *(Giữ terminal này chạy ngầm trong suốt buổi họp hoặc thêm vào script khởi động hệ điều hành).*
 
-### 8.3. Bước 2: Cài đặt môi trường Python & Thư viện
-Mở một cửa sổ Terminal tại thư mục gốc dự án:
+Khởi chạy giao diện chính bằng 1 trong các cách sau:
 
-```bash
-# Tạo môi trường ảo
-python3 -m venv .venv
-
-# Kích hoạt môi trường ảo
-source .venv/bin/activate
-
-# Cài đặt các gói phụ thuộc
-pip install -r app/requirements.txt
-```
-
-### 8.4. Bước 3: Khởi chạy ứng dụng Desktop
-Bạn có thể khởi chạy bằng 1 trong 2 cách sau:
-
-* **Cách 1: Chạy bằng script tự động (Khuyên dùng)**
+* **Cách 1: Chạy bằng script từ thư mục gốc (Khuyên dùng)**
   ```bash
-  chmod +x app/run_desktop.sh
-  ./app/run_desktop.sh
+  chmod +x run.sh translator_app/run_desktop.sh
+  ./run.sh
   ```
-* **Cách 2: Chạy trực tiếp bằng lệnh Python**
+* **Cách 2: Chạy trực tiếp bằng Python**
   ```bash
-  python3 app/main.py
+  python translator_app/main.py
+  # Có thể truyền ngôn ngữ mặc định: python translator_app/main.py --src vi --tgt en
   ```
-  *(Có thể truyền tham số ngôn ngữ mặc định: `python3 app/main.py --src vi --tgt en`)*.
 
 ---
 

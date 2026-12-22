@@ -28,11 +28,19 @@ project-*.json
 
 # Runtime cache & large downloadable AI model binaries
 translator_app/data/
-translator_app/assets/models/mt/
-translator_app/assets/models/punctuation/
-translator_app/assets/models/tts/kokoro-v1.0.onnx
-translator_app/assets/models/tts/voices-v1.0.bin
-translator_app/assets/models/tts/espeak-ng-data/
+translator_app/assets/models/
+translator_app/assets/models/**
+*.onnx
+*.onnx.json
+*.argosmodel
+*.safetensors
+*.ckpt
+*.gguf
+*.pt
+*.pth
+model.bin
+*.bpe.model
+sentencepiece.model
 *.zip
 *.tar.bz2
 

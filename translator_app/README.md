@@ -17,9 +17,7 @@ translator_app/
 │   ├── icons/                  # app_logo.png, tray_icon.png
 │   ├── fonts/                  # Roboto-Regular.ttf, Roboto-Medium.ttf, Roboto-Bold.ttf
 │   ├── styles/                 # dark_custom.qss, light_custom.qss
-│   └── models/                 # Mô hình AI offline
-│       ├── vad/                # silero_vad.onnx
-│       └── asr/                # whisper-base-int8 (model.bin, config.json, tokenizer.json...)
+│   └── models/                 # Thư mục lưu mô hình AI offline (đã ignore khỏi Git; tải qua scripts/download_models.py)
 │
 ├── src/                        # Mã nguồn ứng dụng (Kiến trúc 4 tầng chuẩn công nghiệp)
 │   ├── core/                   # paths.py (sys._MEIPASS), config.py, events.py
